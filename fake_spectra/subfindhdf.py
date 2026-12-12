@@ -15,6 +15,8 @@ class SubFindHDF5:
         fofpatt = fofdir+"/fof_subhalo_tab_"+snap+"*.hdf5"
         #Get a list of the files
         self.foffiles = sorted(glob.glob(fofpatt))
+        if len(self.foffiles) == 0:
+            raise IOError("No halo catalogue found at "+fofpatt)
         f = h5py.File(self.foffiles[0],'r')
         #Find out how many of each type of thing we have by reading the header
         self._sizes = {}

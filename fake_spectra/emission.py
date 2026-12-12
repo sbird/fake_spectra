@@ -8,8 +8,6 @@ which may or may not be accurate.
 
 from __future__ import print_function
 import math
-import os.path as path
-import shutil
 import h5py
 import numpy as np
 
@@ -42,74 +40,78 @@ def distance(arcsec, redshift, hubble, OmegaM):
 
 class EmissionSpectra(ss.Spectra):
     """Class to compute the emission from stars in B band around the DLA spectrum"""
-    stellar = {}
+    def __init__(self, *args, **kwargs):
+        #Total flux at 10 pc from the stars near each sightline. The key is (band, pixel size in comoving kpc/h).
+        #Must be set first, as the parent class may load a savefile.
+        self.stellar = {}
+        ss.Spectra.__init__(self, *args, **kwargs)
 
     def _read_stellar_data(self,fn, band, hhmult=10.):
-        """Read the particle data for a single interpolation"""
+        """Find the total flux at 10pc from the stars near each sightline, for a single segment."""
         bands = {'U':0, 'B':1, 'V':2,'K':3,'g':4,'r':5,'i':6,'z':7}
         nband = bands[band]
-        pos = self.snapshot_set.get_data(4,"Position", segment = fn).astype(np.float32)
+        flux = np.zeros(self.NumLos, dtype=np.float32)
+        try:
+            pos = self.snapshot_set.get_data(4,"Position", segment = fn).astype(np.float32)
+        except KeyError:
+            #There are no stars in this segment
+            return flux
         #Set each stellar radius to the pixel size
         hh = hhmult*np.ones(np.shape(pos)[0], dtype=np.float32)
         #Find particles we care about
         ind = near_lines(self.box, pos, hh, self.axis, self.cofm, pool=self.pool)
-        #print np.size(ind)
-        #Do nothing if there aren't any, and return a suitably shaped zero array
+        #Do nothing if there aren't any
         if np.size(ind) == 0:
-            raise ValueError("No stars")
+            return flux
         pos = pos[ind,:]
         hh = hh[ind]
         #Find the magnitude of stars in this band
         emflux = maginJy(self.snapshot_set.get_data(4,"GFM_StellarPhotometrics", segment = fn).astype(np.float32)[ind][:,nband],band)
-        fluxx = np.array([ np.sum(emflux[near_lines(self.box, pos, hh, np.array([ax,]), np.array([cofm,]), pool=self.pool)]) for (ax, cofm) in zip(self.axis, self.cofm)])
-        #print np.sum(emflux)
-        return fluxx
-        #return (pos, emflux, hh)
+        for (ii, (ax, cofm)) in enumerate(zip(self.axis, self.cofm)):
+            near = near_lines(self.box, pos, hh, np.array([ax,]), np.array([cofm,]), pool=self.pool)
+            flux[ii] = np.sum(emflux[near])
+        return flux
 
     def get_emflux(self, band, pixelsz=1):
         """
-        Get the density weighted flux in each pixel for a given species.
+        Get the total apparent flux in Jy from the stars near each sightline.
         band: rest-frame optical band observed in
         pixelsz: Angular size of the pixels in arcseconds
         """
-        #Mapping from bandname to number
         dist = distance(pixelsz, 1./self.atime-1, self.hubble, self.OmegaM)
-        try:
-            self._really_load_array((band,dist), self.stellar, "stellar")
-            emflux = self.stellar[(band,dist)]
-        except KeyError:
+        key = _stellar_key(band, dist)
+        if key not in self.stellar:
             emflux = np.zeros(self.NumLos,dtype=np.float32)
-            for fn in self.snapshot_set.get_n_segments():
-                try:
-                    emflux +=  self._read_stellar_data(fn, band,dist)
-                except ValueError:
-                    pass
-            self.stellar[(band,dist)] = emflux
+            for fn in range(self.snapshot_set.get_n_segments(part_type=4)):
+                emflux += self._read_stellar_data(fn, band, dist)
+            self.stellar[key] = self._sum_over_ranks(emflux)
         (_,_,DL) = calculator(self.hubble*100, self.OmegaM, 1./self.atime-1)
-        emflux *= apparentflux(DL)
-        return emflux
+        #Do not change the stored array
+        return self.stellar[key] * apparentflux(DL)
 
-    def save_file(self):
-        """
-        Saves spectra to a file, because they are slow to generate.
-        File is by default to be $snap_dir/snapdir_$snapnum/spectra.hdf5.
-        """
-        #We should make sure we have loaded all lazy-loaded things first.
-        self._load_all_multihash(self.stellar, "stellar")
-        self._load_all_saved()
-        try:
-            if path.exists(self.savefile):
-                shutil.move(self.savefile,self.savefile+".backup")
-            f=h5py.File(self.savefile,'w')
-        except IOError:
-            try:
-                f=h5py.File(self.savefile,'w')
-            except IOError:
-                raise IOError("Could not open ",self.savefile," for writing")
+    def _save_file(self, f):
+        """Save the stellar fluxes to an open file handle as well as the spectra."""
         grp_grid = f.create_group("stellar")
         self._save_multihash(self.stellar, grp_grid)
-        self._save_file(f)
+        #This closes the file
+        ss.Spectra._save_file(self, f)
 
+    def load_savefile(self, savefile=None):
+        """Load data from a file"""
+        ss.Spectra.load_savefile(self, savefile)
+        with h5py.File(savefile, 'r') as f:
+            #Files with no version may have stored apparent fluxes instead.
+            if "stellar" not in f or f["Header"].attrs.get("version", 0) < 1:
+                return
+            #There is only one number per sightline, so do not bother to lazy-load.
+            for (band, grp) in f["stellar"].items():
+                for (dist, flux) in grp.items():
+                    self.stellar[_stellar_key(band, float(dist))] = self._load_sightlines(flux)
+
+def _stellar_key(band, dist):
+    """Get the key to store a stellar flux with. Round the distance, because the
+    scale factor can change by floating point roundoff when it is loaded from a savefile."""
+    return (band, float("%.6g" % dist))
 
 def calculator(H0, Omega_M, zz):
     """Compute luminosity distance for a given cosmology. Assumes flatness.
