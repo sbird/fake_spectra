@@ -381,47 +381,50 @@ def testCpuCount(monkeypatch):
     assert spec_utils.cpu_count() == 1
 
 def test_savefile_version(tmp_path):
-    """Check that the savefile stores a version, and that column densities (only)
-    are corrected, exactly once, when loaded from older files without one."""
+    """Check that the savefile stores a version, and that column densities and velocities (only)
+    are corrected, exactly once, when loaded from older files."""
     colden = np.linspace(1e13, 1e20, 20).reshape(2, 10)
+    velocity = np.linspace(-300, 300, 60).reshape(2, 10, 3)
 
     def load():
         return spectra.Spectra(0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile="spec.hdf5", quiet=True)
 
-    def check(spec, factor):
-        np.testing.assert_allclose(spec.get_col_density("H", 1), factor*colden, rtol=1e-12)
+    def check(spec, colfac, velfac):
+        np.testing.assert_allclose(spec.get_col_density("H", 1), colfac*colden, rtol=1e-12)
         #The total metal column density does not use an atomic mass
         np.testing.assert_allclose(spec.get_col_density("Z", -1), colden, rtol=1e-12)
         np.testing.assert_allclose(spec.get_tau("H", 1, 1215), colden/1e20, rtol=1e-12)
+        np.testing.assert_allclose(spec.get_velocity("H", 1), velfac*velocity, rtol=1e-12)
 
     #Make a bare object with just enough in it to save
     spec = spectra.Spectra.__new__(spectra.Spectra)
     spec.savefile = str(tmp_path / "spec.hdf5")
     spec.rank = 0
+    #At z = 3, sqrt(a) = 1/2.
     (spec.red, spec.nbins, spec.hubble, spec.box) = (3., 10, 0.7, 10000.)
     (spec.OmegaM, spec.omegab, spec.OmegaLambda, spec.Hz) = (0.3, 0.05, 0.7, 300.)
     (spec.discarded, spec.npart) = (0, np.zeros(6))
     (spec.cofm, spec.axis) = (np.zeros((2, 3)), np.ones(2, dtype=np.int32))
     spec.colden = {("H", 1): colden, ("Z", -1): colden}
     spec.tau = {("H", 1, 1215): colden/1e20}
-    (spec.tau_obs, spec.velocity, spec.temp) = ({}, {}, {})
-    (spec.num_important, spec.dens_weight_dens) = ({}, {})
-    spec.save_file()
-    with h5py.File(spec.savefile, 'r') as ff:
-        assert ff["Header"].attrs["version"] == 1
-    check(load(), 1)
-    #Make it look like an old file
-    with h5py.File(spec.savefile, 'a') as ff:
-        del ff["Header"].attrs["version"]
-    old = load()
-    check(old, 1.007276)
-    #Saving an old file corrects it and updates the version, so it is not corrected again.
-    old = load()
-    old.save_file()
-    check(old, 1.007276)
-    with h5py.File(spec.savefile, 'r') as ff:
-        assert ff["Header"].attrs["version"] == 1
-    check(load(), 1.007276)
+    spec.velocity = {("H", 1): velocity}
+    (spec.tau_obs, spec.temp, spec.num_important, spec.dens_weight_dens) = ({}, {}, {}, {})
+    #Version 0 has no version in the header
+    for (version, colfac, velfac) in ((1, 1, 1), (0, 1.007276, 2)):
+        spec.save_file()
+        with h5py.File(spec.savefile, 'a') as ff:
+            assert ff["Header"].attrs["version"] == 1
+            #Make it look like an old file
+            if version == 0:
+                del ff["Header"].attrs["version"]
+        check(load(), colfac, velfac)
+        #Saving an old file corrects it and updates the version, so it is not corrected again.
+        old = load()
+        old.save_file()
+        check(old, colfac, velfac)
+        with h5py.File(spec.savefile, 'r') as ff:
+            assert ff["Header"].attrs["version"] == 1
+        check(load(), colfac, velfac)
 
 class FakeSnap:
     """Snapshot of cells equally spaced along a sightline, every other one with no carbon.
@@ -479,7 +482,8 @@ def fake_spectra_object(splits, kernel):
     spec.snapshot_set = FakeSnap(splits)
     (spec.gasprop, spec.cloudy_table) = (spec.snapshot_set, FakeCloudy())
     (spec.lines, spec.species) = (line_data.LineData(), ['H', 'He', 'C', 'N', 'O', 'Ne', 'Mg', 'Si', 'Fe'])
-    (spec.rscale, spec.velfac, spec.atime, spec.box, spec.nbins) = (1., 1., 1., 100., splits[-1])
+    #The snapshot returns physical units, so the results should not depend on atime.
+    (spec.rscale, spec.velfac, spec.atime, spec.box, spec.nbins) = (1., 1., 0.25, 100., splits[-1])
     spec.dvbin = spec.box/spec.nbins
     (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-7, False)
     (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))

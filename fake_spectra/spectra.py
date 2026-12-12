@@ -46,8 +46,10 @@ def _get_cloudy_table(red, cdir=None):
 #Version of the savefile format, stored in the file header.
 #Version 0: files with no version in the header. Number densities were computed using atomic
 #           weights in amu as though they were in units of the proton mass, and so are 0.7% low.
-#           Column densities are corrected when they are loaded.
-#Version 1: first version to be stored. Number densities use the correct atomic masses.
+#           Velocities are too low by sqrt(a), because the conversion to peculiar velocity was done twice.
+#           Column densities and velocities are corrected when they are loaded.
+#Version 1: first version to be stored. Number densities use the correct atomic masses
+#           and velocities are physical peculiar velocities.
 SAVEFILE_VERSION = 1
 
 class Spectra:
@@ -406,10 +408,13 @@ class Spectra:
             array[key] = self._load_sightlines(f[array_name][str(key[0])][str(key[1])][str(key[2])])
         else:
             raise ValueError("Not supported")
-        #Correct column densities from old files, which have no version. See SAVEFILE_VERSION.
+        #Correct arrays from old files, which have no version. See SAVEFILE_VERSION.
+        version = f["Header"].attrs.get("version", 0)
         #The total metal column, "Z", does not use an atomic mass and so was always correct.
-        if array_name == "colden" and key[0] != "Z" and f["Header"].attrs.get("version", 0) < 1:
+        if array_name == "colden" and key[0] != "Z" and version < 1:
             array[key] = array[key] * line_data.PROTON_MASS_AMU
+        if array_name == "velocity" and version < 1:
+            array[key] = array[key] / np.sqrt(self.atime)
         f.close()
 
     def add_noise(self, snr, flux, spec_num=-1):
@@ -1010,8 +1015,8 @@ class Spectra:
         vv = np.empty([np.shape(self.cofm)[0], self.nbins, 3], dtype=np.float32)
         phys = self.dvbin/self.velfac*self.rscale
         for ax in (0, 1, 2):
-            weight = vel[:, ax]*np.sqrt(self.atime)
-            vv[:, :, ax] = self._do_interpolation_work(pos, vel, elem_den*weight/phys, temp, hh, amumass, line, False)
+            #This is already the physical peculiar velocity: see get_peculiar_velocity.
+            vv[:, :, ax] = self._do_interpolation_work(pos, vel, elem_den*vel[:, ax]/phys, temp, hh, amumass, line, False)
         return vv
 
     def _get_mass_weight_quantity(self, func, elem, ion):
