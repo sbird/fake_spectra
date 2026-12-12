@@ -672,7 +672,7 @@ class Spectra:
 
     def find_all_particles(self):
         """Returns the positions, velocities and smoothing lengths of all particles near sightlines."""
-        nsegments = self.snapshot_set.get_n_segments()
+        nsegments = self.snapshot_set.get_n_segments(part_type=0)
         #Join once at the end: appending inside the loop would recopy
         #everything read so far for each new segment.
         pp = []
@@ -876,11 +876,15 @@ class Spectra:
             #Add new file
             result += tresult
             del tresult
-        if self.MPI is None :
+        return self._sum_over_ranks(result)
+
+    def _sum_over_ranks(self, result):
+        """Each rank constructs a portion of the spectrum from its own particles. Add all the portions.
+        This is collective, so must be called by every rank."""
+        if self.MPI is None:
             return result
         # Make sure the data is contiguous in memory
         result = np.ascontiguousarray(result, np.float32)
-        # Each rank constructs a portion of the spectrum. Add all the portions
         self.comm.Allreduce(self.MPI.IN_PLACE, result, op=self.MPI.SUM)
         return result
 
@@ -1025,6 +1029,8 @@ class Spectra:
                 #Add new file
                 result += tresult
                 del tresult
+        #The density is already summed over all ranks, so this must be too.
+        result = self._sum_over_ranks(result)
         den = self.get_density(elem, ion)
         den[np.where(den == 0.)] = 1
         try:

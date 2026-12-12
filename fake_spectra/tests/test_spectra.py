@@ -77,6 +77,7 @@ def eq_width_hist(self, elem, ion, line, dv=0.05, eq_cut = 0.02):
 """
 
 import os
+import threading
 import h5py
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
@@ -514,3 +515,54 @@ def test_voronoi_segments():
     (one, many) = [fake_spectra_object(splits, 0) for splits in ([0, 10], [0, 3, 3, 7, 10])]
     for func in ("get_density", "get_temp", "get_velocity", "get_dens_weighted_density"):
         np.testing.assert_allclose(getattr(one, func)("H", 1), getattr(many, func)("H", 1), rtol=1e-5)
+
+def test_find_all_particles():
+    """Check we find the particles in every segment"""
+    spec = fake_spectra_object([0, 3, 3, 10], 0)
+    (pos, hh) = spec.find_all_particles()
+    np.testing.assert_allclose(pos, spec.snapshot_set.data["Position"])
+    assert np.shape(hh) == (10,)
+
+class FakeMPI:
+    """Enough of MPI to sum an array over ranks, where each rank is a thread."""
+    IN_PLACE = None
+    SUM = None
+    def __init__(self, size):
+        self.barrier = threading.Barrier(size, timeout=60)
+        self.arrays = []
+    def Allreduce(self, _, array, op):
+        """Sum an array in place over all threads"""
+        _ = op
+        self.arrays.append(array)
+        self.barrier.wait()
+        total = sum(self.arrays)
+        self.barrier.wait()
+        array[...] = total
+        if self.barrier.wait() == 0:
+            self.arrays.clear()
+        self.barrier.wait()
+
+def test_weighted_quantities_mpi():
+    """Check that when each rank has some of the particles, every rank gets the same
+    weighted quantities as a single rank with all of them."""
+    funcs = ("get_density", "get_temp", "get_velocity", "get_dens_weighted_density")
+    single = fake_spectra_object([0, 10], 0)
+    expected = [getattr(single, func)("H", 1) for func in funcs]
+    #The last rank has no particles
+    bounds = [(0, 3), (3, 10), (10, 10)]
+    mpi = FakeMPI(len(bounds))
+    results = [None]*len(bounds)
+    def run(rank):
+        spec = fake_spectra_object([0, 10], 0)
+        spec.snapshot_set.splits = bounds[rank]
+        (spec.MPI, spec.comm, spec.rank) = (mpi, mpi, rank)
+        results[rank] = [getattr(spec, func)("H", 1) for func in funcs]
+    threads = [threading.Thread(target=run, args=(rank,)) for rank in range(len(bounds))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for result in results:
+        assert result is not None
+        for (res, exp) in zip(result, expected):
+            np.testing.assert_allclose(res, exp, rtol=1e-5)
