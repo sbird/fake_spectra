@@ -43,6 +43,13 @@ def _get_cloudy_table(red, cdir=None):
         return convert_cloudy.CloudyTable(red)
     return convert_cloudy.CloudyTable(red, cdir)
 
+#Version of the savefile format, stored in the file header.
+#Version 0: files with no version in the header. Number densities were computed using atomic
+#           weights in amu as though they were in units of the proton mass, and so are 0.7% low.
+#           Column densities are corrected when they are loaded.
+#Version 1: first version to be stored. Number densities use the correct atomic masses.
+SAVEFILE_VERSION = 1
+
 class Spectra:
     """Class to interpolate particle densities along a line of sight and calculate their absorption
         Arguments:
@@ -309,6 +316,7 @@ class Spectra:
     def _save_file(self, f):
         """Saves to an open file handle, so it can be called by child classes which may want to save extra data."""
         grp = f.create_group("Header")
+        grp.attrs["version"] = SAVEFILE_VERSION
         grp.attrs["redshift"] = self.red
         grp.attrs["nbins"] = self.nbins
         grp.attrs["hubble"] = self.hubble
@@ -395,6 +403,10 @@ class Spectra:
             array[key] = self._load_sightlines(f[array_name][str(key[0])][str(key[1])][str(key[2])])
         else:
             raise ValueError("Not supported")
+        #Correct column densities from old files, which have no version. See SAVEFILE_VERSION.
+        #The total metal column, "Z", does not use an atomic mass and so was always correct.
+        if array_name == "colden" and key[0] != "Z" and f["Header"].attrs.get("version", 0) < 1:
+            array[key] = array[key] * line_data.PROTON_MASS_AMU
         f.close()
 
     def add_noise(self, snr, flux, spec_num=-1):
