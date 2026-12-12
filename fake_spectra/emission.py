@@ -96,13 +96,7 @@ class EmissionSpectra(ss.Spectra):
         """
         #We should make sure we have loaded all lazy-loaded things first.
         self._load_all_multihash(self.stellar, "stellar")
-        self._load_all_multihash(self.tau_obs, "tau_obs")
-        self._load_all_multihash(self.tau, "tau")
-        self._load_all_multihash(self.colden, "colden")
-        try:
-            self._load_all_multihash(self.colden, "velocity")
-        except IOError:
-            pass
+        self._load_all_saved()
         try:
             if path.exists(self.savefile):
                 shutil.move(self.savefile,self.savefile+".backup")

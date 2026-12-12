@@ -299,13 +299,7 @@ class Spectra:
         """
         if self.rank == 0:
             #We should make sure we have loaded all lazy-loaded things first.
-            self._load_all_multihash(self.tau_obs, "tau_obs")
-            self._load_all_multihash(self.tau, "tau")
-            self._load_all_multihash(self.colden, "colden")
-            try:
-                self._load_all_multihash(self.velocity, "velocity")
-            except IOError:
-                pass
+            self._load_all_saved()
             #Make sure the directory exists
             if not path.exists(path.dirname(self.savefile)):
                 os.mkdir(path.dirname(self.savefile))
@@ -358,6 +352,17 @@ class Spectra:
         grp_grid = f.create_group("density_weight_density")
         self._save_multihash(self.dens_weight_dens, grp_grid)
         f.close()
+
+    def _load_all_saved(self):
+        """Load every lazy-loaded array written by _save_file. This must be done before replacing the
+        savefile, or the placeholders will be saved instead of the data. Any error is deliberately not
+        caught, so that we never replace a savefile we could not read."""
+        self._load_all_multihash(self.tau_obs, "tau_obs")
+        self._load_all_multihash(self.tau, "tau")
+        self._load_all_multihash(self.colden, "colden")
+        self._load_all_multihash(self.velocity, "velocity")
+        self._load_all_multihash(self.temp, "temperature")
+        self._load_all_multihash(self.dens_weight_dens, "density_weight_density")
 
     def _load_all_multihash(self, array, array_name):
         """Do all allowed lazy-loading for an array.

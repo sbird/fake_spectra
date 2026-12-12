@@ -80,8 +80,10 @@ import os
 import threading
 import h5py
 import numpy as np
+import pytest
 from concurrent.futures import ThreadPoolExecutor
 
+from fake_spectra import emission
 from fake_spectra import line_data
 from fake_spectra import spectra
 from fake_spectra import unitsystem
@@ -380,6 +382,20 @@ def testCpuCount(monkeypatch):
     monkeypatch.setattr(os, "cpu_count", lambda: None)
     assert spec_utils.cpu_count() == 1
 
+def savable_spectra(cls, tmp_path):
+    """Make a bare object of type cls with just enough in it to save, and no spectra."""
+    spec = cls.__new__(cls)
+    spec.savefile = str(tmp_path / "spec.hdf5")
+    spec.rank = 0
+    #At z = 3, sqrt(a) = 1/2.
+    (spec.red, spec.nbins, spec.hubble, spec.box) = (3., 10, 0.7, 10000.)
+    (spec.OmegaM, spec.omegab, spec.OmegaLambda, spec.Hz) = (0.3, 0.05, 0.7, 300.)
+    (spec.discarded, spec.npart) = (0, np.zeros(6))
+    (spec.cofm, spec.axis) = (np.zeros((2, 3)), np.ones(2, dtype=np.int32))
+    (spec.tau_obs, spec.tau, spec.colden, spec.velocity) = ({}, {}, {}, {})
+    (spec.temp, spec.num_important, spec.dens_weight_dens) = ({}, {}, {})
+    return spec
+
 def test_savefile_version(tmp_path):
     """Check that the savefile stores a version, and that column densities and velocities (only)
     are corrected, exactly once, when loaded from older files."""
@@ -396,19 +412,10 @@ def test_savefile_version(tmp_path):
         np.testing.assert_allclose(spec.get_tau("H", 1, 1215), colden/1e20, rtol=1e-12)
         np.testing.assert_allclose(spec.get_velocity("H", 1), velfac*velocity, rtol=1e-12)
 
-    #Make a bare object with just enough in it to save
-    spec = spectra.Spectra.__new__(spectra.Spectra)
-    spec.savefile = str(tmp_path / "spec.hdf5")
-    spec.rank = 0
-    #At z = 3, sqrt(a) = 1/2.
-    (spec.red, spec.nbins, spec.hubble, spec.box) = (3., 10, 0.7, 10000.)
-    (spec.OmegaM, spec.omegab, spec.OmegaLambda, spec.Hz) = (0.3, 0.05, 0.7, 300.)
-    (spec.discarded, spec.npart) = (0, np.zeros(6))
-    (spec.cofm, spec.axis) = (np.zeros((2, 3)), np.ones(2, dtype=np.int32))
+    spec = savable_spectra(spectra.Spectra, tmp_path)
     spec.colden = {("H", 1): colden, ("Z", -1): colden}
     spec.tau = {("H", 1, 1215): colden/1e20}
     spec.velocity = {("H", 1): velocity}
-    (spec.tau_obs, spec.temp, spec.num_important, spec.dens_weight_dens) = ({}, {}, {}, {})
     #Version 0 has no version in the header
     for (version, colfac, velfac) in ((1, 1, 1), (0, 1.007276, 2)):
         spec.save_file()
@@ -425,6 +432,33 @@ def test_savefile_version(tmp_path):
         with h5py.File(spec.savefile, 'r') as ff:
             assert ff["Header"].attrs["version"] == 1
         check(load(), colfac, velfac)
+
+@pytest.mark.parametrize("cls", [spectra.Spectra, emission.EmissionSpectra])
+def test_resave_keeps_data(tmp_path, cls):
+    """Check that loading a savefile and saving it again keeps every array, even if it was not used."""
+    spec = savable_spectra(cls, tmp_path)
+    spec.stellar = {}
+    names = ("tau_obs", "tau", "colden", "velocity", "temp", "num_important", "dens_weight_dens")
+    for (ii, name) in enumerate(names):
+        key = ("H", 1, 1215) if name == "tau" else ("H", 1)
+        shape = (2, 10, 3) if name == "velocity" else (2, 10)
+        setattr(spec, name, {key: np.full(shape, ii + 1.)})
+    spec.save_file()
+    def contents():
+        """Get every dataset in the file"""
+        data = {}
+        with h5py.File(spec.savefile, 'r') as ff:
+            ff.visititems(lambda name, obj: data.update({name: obj[()]}) if isinstance(obj, h5py.Dataset) else None)
+        return data
+    before = contents()
+    again = cls.__new__(cls)
+    again.stellar = {}
+    spectra.Spectra.__init__(again, 0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile="spec.hdf5", quiet=True)
+    again.save_file()
+    after = contents()
+    assert before.keys() == after.keys()
+    for (name, value) in before.items():
+        np.testing.assert_array_equal(value, after[name], err_msg=name)
 
 class FakeSnap:
     """Snapshot of cells equally spaced along a sightline, every other one with no carbon.
