@@ -45,8 +45,8 @@ inline double sph_quintic_kernel(const double q)
 
 
 
-/* Compute the Voigt profile, which is the real part of the 
- * Faddeeva (complex probability) function of the variable 
+/* Compute the Voigt profile, which is the real part of the
+ * Faddeeva (complex probability) function of the variable
  * w = u + i a
  * So that F(w) = H(a,u) + i J(a,u) = exp(-w^2) erfc(-iw)
  * Arguments:
@@ -95,11 +95,11 @@ class SingleAbsorber
                 /*Neither the sample points of the inner integral nor the kernel weight
                  * at each of them depends on the bin, so find them once per particle
                  * instead of once per bin. Because we are integrating over the whole
-                 * sph kernel, the first and last points have q = 1 and so zero weight,
-                 * and are not stored: nor is any other point outside the kernel.*/
+                 * Points outside the kernel are not stored. For the SPH kernel only, this
+                 * includes the first and last points with q = 1.*/
                 const double deltav=2.*m_vhigh/NGRID;
                 m_npoint = 0;
-                for(int i=1; i<NGRID; ++i)
+                for(int i=0; i<=NGRID; ++i)
                 {
                     const double vv = i*deltav-m_vhigh;
                     const double q = sqrt(vdr2+vv*vv)/vsmooth;
@@ -110,6 +110,10 @@ class SingleAbsorber
                         weight = sph_quintic_kernel(q);
                     else if(kernel == VORONOI_MESH)
                         weight = 1;
+                    /* This is the midpoint rule: points at the edges
+                     * are down-weighted by a factor of two.*/
+                    if(i == 0 || i == NGRID)
+                        weight /= 2;
                     if(weight == 0)
                         continue;
                     m_vv[m_npoint] = vv;
@@ -193,8 +197,8 @@ class SingleAbsorber
         double m_vhigh;
         //The sample points of the inner integral, and the kernel weight there
         //multiplied by the integration measure.
-        double m_vv[NGRID];
-        double m_weight[NGRID];
+        double m_vv[NGRID+1];
+        double m_weight[NGRID+1];
         int m_npoint;
 };
 
