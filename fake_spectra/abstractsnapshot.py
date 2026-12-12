@@ -260,6 +260,14 @@ class HDF5Snapshot(AbstractSnapshot):
         The SPH kernel definition used in Gadget (Price 2011: arxiv 1012.1885)
         gives a normalisation so that rho_p = m_p / h^3
         So the smoothing length for Arepo is Volume^{1/3}
+
+        Note that for the top hat kernel this is a sphere with 4 pi / 3 ~ 4.2 times the volume of the cell,
+        with the density reduced by the same factor to conserve mass. So about four cells overlap at each point,
+        and the density is smoothed over them. Do not shrink the radius to (3 Volume / 4 pi)^{1/3} to match
+        the cell volume: equal volume spheres do not tile space, so some of the sightline would be in no
+        cell at all, and the spectra are further from those of the real mesh. Use the voronoi kernel to avoid
+        the smoothing. That also uses this length, to find the cells which may intersect a sightline.
+
         For gadget the kernel is defined so that the smoothing length is 2*h.
         Arguments:
             Baryon particles from a simulation
