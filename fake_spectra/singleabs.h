@@ -128,8 +128,9 @@ class SingleAbsorber
                 /*Neither the sample points of the inner integral nor the kernel weight
                  * at each of them depends on the bin, so find them once per particle
                  * instead of once per bin. Because we are integrating over the whole
-                 * Points outside the kernel are not stored. For the SPH kernel only, this
-                 * includes the first and last points with q = 1.*/
+                 * kernel, the first and last points are at its edge, q = 1.
+                 * Points with zero weight are not stored. For the SPH kernels only, this
+                 * includes the first and last points.*/
                 const int ngrid = absorber_ngrid(m_vhigh, btherm, kernel);
                 const double deltav=2.*m_vhigh/ngrid;
                 m_npoint = 0;
