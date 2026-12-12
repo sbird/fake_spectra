@@ -422,54 +422,95 @@ def test_savefile_version(tmp_path):
         assert ff["Header"].attrs["version"] == 1
     check(load(), 1.007276)
 
+class FakeSnap:
+    """Snapshot of cells equally spaced along a sightline, every other one with no carbon.
+    splits is a list of the first cell in each segment, plus the total number."""
+    def __init__(self, splits):
+        npart = splits[-1]
+        self.splits = splits
+        metals = np.zeros((npart, 9))
+        metals[::2, 2] = 0.1
+        metals[:, 0] = 0.76
+        pos = np.full((npart, 3), 50.)
+        pos[:, 0] = 100./npart*(np.arange(npart)+0.5)
+        self.data = {"GFM_Metals": metals, "Position": pos, "Velocity": 10.*pos,
+                     "Temperature": 1e4*(1.+np.arange(npart)), "Density": 1.+np.arange(npart)}
+    def get_data(self, _, name, segment):
+        """Get a data array for one segment"""
+        return np.array(self.data[name][self.splits[segment]:self.splits[segment+1]])
+    def get_peculiar_velocity(self, part_type, segment):
+        """Velocity"""
+        return self.get_data(part_type, "Velocity", segment)
+    def get_smooth_length(self, _, segment):
+        """Large enough that every cell is near the sightline"""
+        return np.full(self.splits[segment+1] - self.splits[segment], 20.)
+    def get_n_segments(self, part_type):
+        """Number of segments"""
+        _ = part_type
+        return len(self.splits)-1
+    #Functions from GasProperties
+    def get_code_rhoH(self, part_type, segment):
+        """Density"""
+        return self.get_data(part_type, "Density", segment)
+    def get_temp(self, part_type, segment):
+        """Temperature"""
+        return self.get_data(part_type, "Temperature", segment)
+    def get_reproc_HI(self, part_type, segment):
+        """All neutral"""
+        return np.ones_like(self.get_data(part_type, "Density", segment))
+
+class FakeCloudy:
+    """Ionisation table where everything is in this ion"""
+    def get_temp_bounds(self):
+        """Temperature limits"""
+        return (1e3, 1e8)
+    def get_dens_bounds(self):
+        """Density limits"""
+        return (1e-8, 1e2)
+    def ion(self, _elem, _ion, den, _temp):
+        """Ion fraction"""
+        return np.ones_like(den)
+
+def fake_spectra_object(splits, kernel):
+    """Make a Spectra object which reads from the fake snapshot,
+    with one sightline passing through the center of every cell and one pixel per cell."""
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    spec.snapshot_set = FakeSnap(splits)
+    (spec.gasprop, spec.cloudy_table) = (spec.snapshot_set, FakeCloudy())
+    (spec.lines, spec.species) = (line_data.LineData(), ['H', 'He', 'C', 'N', 'O', 'Ne', 'Mg', 'Si', 'Fe'])
+    (spec.rscale, spec.velfac, spec.atime, spec.box, spec.nbins) = (1., 1., 1., 100., splits[-1])
+    spec.dvbin = spec.box/spec.nbins
+    (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-7, False)
+    (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))
+    (spec.MPI, spec.rank) = (None, 0)
+    (spec.colden, spec.velocity, spec.temp, spec.dens_weight_dens) = ({}, {}, {}, {})
+    return spec
+
 def test_metal_free_cells():
     """Check that cells containing none of an element still take up space in the voronoi mesh,
     so that their neighbours do not expand to replace them."""
-    npart = 10
-    class FakeSnap:
-        """Cells equally spaced along a sightline, every other one with no carbon."""
-        def get_data(self, _, name, segment):
-            """Get a data array. The second segment is empty."""
-            metals = np.zeros((npart, 9))
-            metals[::2, 2] = 0.1
-            pos = np.full((npart, 3), 50.)
-            pos[:, 0] = 100./npart*(np.arange(npart)+0.5)
-            return {"GFM_Metals": metals, "Position": pos}[name][:0 if segment == 1 else npart]
-        def get_smooth_length(self, _, segment):
-            """Large enough that every cell is near the sightline"""
-            return np.full(0 if segment == 1 else npart, 20.)
-        def get_n_segments(self, part_type=0):
-            """Number of segments"""
-            _ = part_type
-            return 2
-    class FakeGas:
-        """Uniform density and temperature"""
-        def get_code_rhoH(self, _, segment):
-            """Density"""
-            return np.ones(0 if segment == 1 else npart)
-        def get_temp(self, _, segment):
-            """Temperature"""
-            return np.full(0 if segment == 1 else npart, 1e4)
-    class FakeCloudy:
-        """Everything is in this ion"""
-        def get_temp_bounds(self):
-            """Temperature limits"""
-            return (1e3, 1e8)
-        def get_dens_bounds(self):
-            """Density limits"""
-            return (1e-8, 1e2)
-        def ion(self, _elem, _ion, den, _temp):
-            """Ion fraction"""
-            return np.ones_like(den)
-    spec = spectra.Spectra.__new__(spectra.Spectra)
-    (spec.snapshot_set, spec.gasprop, spec.cloudy_table) = (FakeSnap(), FakeGas(), FakeCloudy())
-    (spec.lines, spec.species) = (line_data.LineData(), ['H', 'He', 'C', 'N', 'O', 'Ne', 'Mg', 'Si', 'Fe'])
-    (spec.rscale, spec.velfac, spec.atime, spec.box, spec.nbins) = (1., 1., 1., 100., npart)
-    (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (2, 1e-7, False)
-    (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))
-    (spec.MPI, spec.rank) = (None, 0)
-    #Each pixel is one cell. The second segment, with no particles, adds nothing.
+    #The second segment, with no particles, adds nothing.
+    spec = fake_spectra_object([0, 10, 10], 2)
     colden = spec.compute_spectra("C", 4, 1548, False)
-    expected = np.zeros(npart)
-    expected[::2] = 0.1*100./npart/spec.lines.get_mass("C")
+    expected = 0.1*(1.+np.arange(10))*spec.dvbin/spec.lines.get_mass("C")
+    expected[1::2] = 0
     np.testing.assert_allclose(colden[0], expected, rtol=1e-6, atol=1e-10)
+
+def test_voronoi_segments():
+    """Check that the voronoi mesh is built from all segments of the snapshot at once. Each pixel
+    is one cell, so the weighted quantities should be exactly those of the cell."""
+    for splits in ([0, 10], [0, 3, 3, 7, 10]):
+        spec = fake_spectra_object(splits, 2)
+        data = spec.snapshot_set.data
+        species_den = 0.76*data["Density"]/spec.lines.get_mass("H")
+        np.testing.assert_allclose(spec.get_density("H", 1)[0], species_den, rtol=1e-6)
+        np.testing.assert_allclose(spec.get_temp("H", 1)[0], data["Temperature"], rtol=1e-6)
+        np.testing.assert_allclose(spec.get_velocity("H", 1)[0], data["Velocity"], rtol=1e-6)
+        np.testing.assert_allclose(spec.get_dens_weighted_density("H", 1)[0], species_den, rtol=1e-6)
+        #Carbon is only in every other cell
+        np.testing.assert_allclose(spec.get_temp("C", 4)[0, ::2], data["Temperature"][::2], rtol=1e-6)
+        np.testing.assert_allclose(spec.get_temp("C", 4)[0, 1::2], 0, atol=1e-3)
+    #Other kernels add the segments together, so also should not depend on them.
+    (one, many) = [fake_spectra_object(splits, 0) for splits in ([0, 10], [0, 3, 3, 7, 10])]
+    for func in ("get_density", "get_temp", "get_velocity", "get_dens_weighted_density"):
+        np.testing.assert_allclose(getattr(one, func)("H", 1), getattr(many, func)("H", 1), rtol=1e-5)

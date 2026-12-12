@@ -543,31 +543,43 @@ class Spectra:
         neutral fraction. Note H is not special for ions other than HI."""
         return get_tau or (ion != -1 and not (elem == 'H' and ion == 1))
 
-    def _interpolate_single_file(self, nsegment, elem, ion, ll, get_tau, load_all_data_first=False):
-        """Read arrays and perform interpolation for a single file"""
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_particle_data(nsegment, elem, ion, get_tau)
-        if load_all_data_first:
-            #Accumulate the segments and join them once at the end: appending to an array
-            #inside the loop recopies everything read so far for each new segment.
+    def _get_n_interp_segments(self):
+        """Get the number of segments to interpolate separately and add together.
+        The voronoi kernel needs every cell near a sightline at once to build the mesh, so there is only one:
+        see _read_interp_data."""
+        if self.kernel_int == 2:
+            return 1
+        return self.snapshot_set.get_n_segments(part_type=0)
+
+    def _read_interp_data(self, fn, elem, ion, get_tau, get_species_den=False):
+        """Read the particle data for one of the segments counted by _get_n_interp_segments.
+        This is a single snapshot segment, except for the voronoi kernel, where it is the whole snapshot.
+        Arguments and return values are the same as _read_particle_data."""
+        if self.kernel_int != 2:
+            return self._read_particle_data(fn, elem, ion, get_tau, get_species_den=get_species_den)
+        #Accumulate the segments and join them once at the end: appending to an array
+        #inside the loop recopies everything read so far for each new segment.
+        segments = []
+        for nseg in range(self.snapshot_set.get_n_segments(part_type=0)):
+            data = self._read_particle_data(nseg, elem, ion, get_tau, get_species_den=get_species_den)
             #Segments with no particles near a sightline are simply not collected.
-            segments = [] if amumass is False else [(pos, vel, elem_den, temp, hh)]
-            for nseg in range(1, self.snapshot_set.get_n_segments()):
-                (pos_, vel_, elem_den_, temp_, hh_, amumass_) = self._read_particle_data(nseg, elem, ion, get_tau)
-                if amumass_ is False:
-                    continue
-                segments.append((pos_, vel_, elem_den_, temp_, hh_))
-                amumass = amumass_
-            if amumass is not False:
-                pos = np.concatenate([seg[0] for seg in segments], axis=0)
-                elem_den = np.concatenate([seg[2] for seg in segments])
-                hh = np.concatenate([seg[4] for seg in segments])
-                #Velocity and temperature are dummies unless we asked for them:
-                #in that case keep the dummy from the first segment we kept.
-                vel = np.concatenate([seg[1] for seg in segments], axis=0) if get_tau else segments[0][1]
-                if self._need_temp(elem, ion, get_tau):
-                    temp = np.concatenate([seg[3] for seg in segments])
-                else:
-                    temp = segments[0][3]
+            if data[5] is not False:
+                segments.append(data)
+        if len(segments) == 0:
+            #All segments were empty, so this is the empty sentinel.
+            return data
+        merged = [np.concatenate(arrays) if ii != 5 else arrays[0] for (ii, arrays) in enumerate(zip(*segments))]
+        #Velocity and temperature are dummies unless we asked for them:
+        #in that case keep the dummy from the first segment we kept.
+        if not get_tau:
+            merged[1] = segments[0][1]
+        if not self._need_temp(elem, ion, get_tau):
+            merged[3] = segments[0][3]
+        return tuple(merged)
+
+    def _interpolate_single_file(self, nsegment, elem, ion, ll, get_tau):
+        """Read arrays and perform interpolation for a single file"""
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
         if get_tau:
@@ -855,11 +867,8 @@ class Spectra:
         sigma_X is the cross-section for this transition.
         """
         #Get array sizes
-        nsegments = self.snapshot_set.get_n_segments(part_type=0)
-        arepo = self.kernel_int == 2
-        if arepo :
-            nsegments=1
-        result = self._interpolate_single_file(0, elem, ion, ll, get_tau, load_all_data_first=arepo)
+        nsegments = self._get_n_interp_segments()
+        result = self._interpolate_single_file(0, elem, ion, ll, get_tau)
         #Do remaining files
         for nn in range(1, nsegments):
             tresult = self._interpolate_single_file(nn, elem, ion, ll, get_tau)
@@ -990,7 +999,7 @@ class Spectra:
 
     def _vel_single_file(self, fn, elem, ion):
         """Get the column density weighted interpolated velocity field for a single file"""
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_particle_data(fn, elem, ion, True)
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins, 3], dtype=np.float32)
         line = self.lines[("H", 1)][1215]
@@ -1007,7 +1016,7 @@ class Spectra:
         func should be something like _vel_single_file above (for velocity)
         and have the signature func(file, elem, ion)
         """
-        nsegments = self.snapshot_set.get_n_segments()
+        nsegments = self._get_n_interp_segments()
         result = func(0, elem, ion)
         if nsegments > 1:
             #Do remaining files
@@ -1039,7 +1048,7 @@ class Spectra:
 
     def _temp_single_file(self, fn, elem, ion):
         """Get the density weighted interpolated temperature field for a single file"""
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_particle_data(fn, elem, ion, True)
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
         line = self.lines[("H", 1)][1215]
@@ -1062,7 +1071,7 @@ class Spectra:
         """Get the density weighted interpolated density field for a single file"""
         #The species density must be on the same particles as the ionic density,
         #so ask for both from a single read.
-        (pos, vel, elem_den, temp, hh, amumass, species_den) = self._read_particle_data(fn, elem, ion, True, get_species_den=True)
+        (pos, vel, elem_den, temp, hh, amumass, species_den) = self._read_interp_data(fn, elem, ion, True, get_species_den=True)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
         line = self.lines[("H", 1)][1215]
