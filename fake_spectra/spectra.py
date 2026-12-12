@@ -595,7 +595,7 @@ class Spectra:
     def _read_particle_data(self, fn, elem, ion, get_tau, get_species_den=False):
         """Read the particle data for a single interpolation.
         If get_species_den is True, an extra array is returned containing the density of
-        this element in all ionisation states. It is on the same (filtered) particles as
+        this element in all ionisation states. It is on the same particles as
         the ionic density, so the two can be multiplied together."""
         #Sentinel returned when there is nothing near a sightline.
         empty = (False, False, False, False, False, False) + ((False,) if get_species_den else ())
@@ -639,21 +639,14 @@ class Spectra:
             elem_den *= self.gasprop.get_reproc_HI(0, segment=fn)
         elif ion != -1:
             #Cloudy density in physical H atoms / cm^3
-            ind2 = self._filter_particles(elem_den, pos, vel, den)
-            if np.size(ind2) == 0:
+            #Note we keep particles which contain none of this element. They add no absorption, but
+            #for the voronoi kernel their neighbours would expand to fill the space they left.
+            #The ionisation table cannot be used with no particles.
+            if np.size(hh) == 0:
                 return empty
-            #Shrink arrays: we don't want to interpolate particles
-            #with no mass in them
-            temp = temp[ind2]
-            pos = pos[ind2]
-            hh = hh[ind2]
-            if get_tau:
-                vel = vel[ind2]
-            #Note this must be taken on the same particles as the ionic density below.
             if get_species_den:
-                species_den = elem_den[ind2]/amumass
-            elem_den = elem_den[ind2] * self._get_elem_den(elem, ion, den[ind2], temp)
-            del ind2
+                species_den = elem_den/amumass
+            elem_den *= self._get_elem_den(elem, ion, den, temp)
         del den
         #Put density into number density of particles, from amu
         elem_den /= amumass
@@ -680,12 +673,6 @@ class Spectra:
         if len(pp) == 0:
             return (np.empty([0, 3]), np.empty(0))
         return (np.concatenate(pp), np.concatenate(hhh))
-
-    def _filter_particles(self, elem_den, pos, velocity, den):
-        """Get a filtered list of particles to add to the sightlines"""
-        _ = (pos, velocity, den)
-        ind2 = np.where(elem_den > 0)
-        return ind2
 
     def _get_elem_den(self, elem, ion, den, temp):
         """Get the density in an elemental species. Broken out so it can be over-ridden by child classes."""

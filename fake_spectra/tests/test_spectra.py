@@ -19,7 +19,6 @@ def load_savefile(self,savefile=None):
 #Not tested here.
 def _interpolate_single_file(self,fn, elem, ion, ll, get_tau):
 def _read_particle_data(self,fn, elem, ion, get_tau):
-def _filter_particles(self, elem_den, pos, velocity, den):
 def _do_interpolation_work(self,pos, vel, elem_den, temp, hh, amumass, line, get_tau):
 def _vel_single_file(self,fn, elem, ion):
 def _temp_single_file(self,fn, elem, ion):
@@ -82,6 +81,7 @@ import h5py
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 
+from fake_spectra import line_data
 from fake_spectra import spectra
 from fake_spectra import unitsystem
 from fake_spectra import spec_utils
@@ -421,3 +421,55 @@ def test_savefile_version(tmp_path):
     with h5py.File(spec.savefile, 'r') as ff:
         assert ff["Header"].attrs["version"] == 1
     check(load(), 1.007276)
+
+def test_metal_free_cells():
+    """Check that cells containing none of an element still take up space in the voronoi mesh,
+    so that their neighbours do not expand to replace them."""
+    npart = 10
+    class FakeSnap:
+        """Cells equally spaced along a sightline, every other one with no carbon."""
+        def get_data(self, _, name, segment):
+            """Get a data array. The second segment is empty."""
+            metals = np.zeros((npart, 9))
+            metals[::2, 2] = 0.1
+            pos = np.full((npart, 3), 50.)
+            pos[:, 0] = 100./npart*(np.arange(npart)+0.5)
+            return {"GFM_Metals": metals, "Position": pos}[name][:0 if segment == 1 else npart]
+        def get_smooth_length(self, _, segment):
+            """Large enough that every cell is near the sightline"""
+            return np.full(0 if segment == 1 else npart, 20.)
+        def get_n_segments(self, part_type=0):
+            """Number of segments"""
+            _ = part_type
+            return 2
+    class FakeGas:
+        """Uniform density and temperature"""
+        def get_code_rhoH(self, _, segment):
+            """Density"""
+            return np.ones(0 if segment == 1 else npart)
+        def get_temp(self, _, segment):
+            """Temperature"""
+            return np.full(0 if segment == 1 else npart, 1e4)
+    class FakeCloudy:
+        """Everything is in this ion"""
+        def get_temp_bounds(self):
+            """Temperature limits"""
+            return (1e3, 1e8)
+        def get_dens_bounds(self):
+            """Density limits"""
+            return (1e-8, 1e2)
+        def ion(self, _elem, _ion, den, _temp):
+            """Ion fraction"""
+            return np.ones_like(den)
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    (spec.snapshot_set, spec.gasprop, spec.cloudy_table) = (FakeSnap(), FakeGas(), FakeCloudy())
+    (spec.lines, spec.species) = (line_data.LineData(), ['H', 'He', 'C', 'N', 'O', 'Ne', 'Mg', 'Si', 'Fe'])
+    (spec.rscale, spec.velfac, spec.atime, spec.box, spec.nbins) = (1., 1., 1., 100., npart)
+    (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (2, 1e-7, False)
+    (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))
+    (spec.MPI, spec.rank) = (None, 0)
+    #Each pixel is one cell. The second segment, with no particles, adds nothing.
+    colden = spec.compute_spectra("C", 4, 1548, False)
+    expected = np.zeros(npart)
+    expected[::2] = 0.1*100./npart/spec.lines.get_mass("C")
+    np.testing.assert_allclose(colden[0], expected, rtol=1e-6, atol=1e-10)
