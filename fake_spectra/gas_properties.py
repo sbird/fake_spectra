@@ -4,7 +4,7 @@ the neutral hydrogen density in *physical* atoms / cm^3
     Contains:
         GasProperties: converts reported code outputs to useful physical quantities.
                   get_temp: gets temperature from internal energy
-                  get_code_rhoH: gets the neutral density from the code
+                  get_code_rhoH: gets the total gas density from the code, in protons/cm^3
                   get_reproc_HI - Gets a corrected neutral hydrogen density,
                   so that we are neutral even for star forming gas.
 """
@@ -103,7 +103,9 @@ class GasProperties(object):
         return self.absnap.get_temp(part_type, segment=segment, units=self.units)
 
     def get_code_rhoH(self,part_type, segment):
-        """Convert density to physical atoms /cm^3: internal gadget density unit is h^2 (1e10 M_sun) / kpc^3"""
+        """Get the total gas density (including helium and metals) in physical protons/cm^3, ie, rho / m_p.
+        This is not the hydrogen number density: for that, multiply by the hydrogen mass fraction.
+        Internal gadget density unit is h^2 (1e10 M_sun) / kpc^3"""
         nH = self.absnap.get_data(part_type, "Density", segment=segment)
         conv = np.float32(self.units.UnitDensity_in_cgs*self.hubble**2/(self.units.protonmass)*(1+self.redshift)**3)
         #Convert to physical
@@ -139,7 +141,8 @@ class GasProperties(object):
         conv = np.float32(self.units.UnitDensity_in_cgs*self.hubble**2/(self.units.protonmass)*(1+self.redshift)**3)
         ind = np.where(density > self.PhysDensThresh/0.76/conv)
         if self.redshift_coverage:
-            ssnH0 = self._neutral_fraction(density[ind]*conv, 1e4)
+            #density * conv is the total gas density, but the fit needs hydrogen density.
+            ssnH0 = self._neutral_fraction(0.76*density[ind]*conv, 1e4)
             nH0[ind] = ssnH0
         else:
             nH0[ind] = 1.

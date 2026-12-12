@@ -95,7 +95,7 @@ class RateNetworkGas(gas_properties.GasProperties):
 
     def _get_interp(self, part_type, segment, nhi=True):
         """Get a neutral hydrogen fraction using a rate network which reads temperature and density of the gas."""
-        #expecting units of atoms/cm^3
+        #Total gas density in protons/cm^3
         density = self.get_code_rhoH(part_type, segment)
         #expecting units of 10^-10 ergs/g
         ienergy = self.absnap.get_data(part_type, "InternalEnergy", segment=segment)*self.units.UnitInternalEnergy_in_cgs/1e10
@@ -133,7 +133,8 @@ class RateNetworkGas(gas_properties.GasProperties):
         if np.size(ii2) > 0:
             if self.sf_neutral:
                 if self.redshift_coverage:
-                    ssnH0 = self._neutral_fraction(density[ii2], 1e4)
+                    #density is the total gas density, but the fit needs hydrogen density.
+                    ssnH0 = self._neutral_fraction(0.76*density[ii2], 1e4)
                     nH0[ii2] = ssnH0
                 else:
                     nH0[ii2] = 1.

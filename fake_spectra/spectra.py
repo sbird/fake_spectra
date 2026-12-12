@@ -43,6 +43,13 @@ def _get_cloudy_table(red, cdir=None):
         return convert_cloudy.CloudyTable(red)
     return convert_cloudy.CloudyTable(red, cdir)
 
+#Version of the savefile format, stored in the file header.
+#Version 0: files with no version in the header. Number densities were computed using atomic
+#           weights in amu as though they were in units of the proton mass, and so are 0.7% low.
+#           Column densities are corrected when they are loaded.
+#Version 1: first version to be stored. Number densities use the correct atomic masses.
+SAVEFILE_VERSION = 1
+
 class Spectra:
     """Class to interpolate particle densities along a line of sight and calculate their absorption
         Arguments:
@@ -69,10 +76,13 @@ class Spectra:
                       Default is gas_properties.GasProperties which reads both of these from the particle output.
             gasprop_args - Dictionary of extra arguments to be fed to gasprop, if gasprop is not the default.
             kernel - Interpolation method to use. The default is to select the method based on the type of simulation:
-                     this will use a Voronoi mesh build if we are Arepo and an SPH kernel for Gadget.
+                     this will use a top hat kernel if we are Arepo and an SPH kernel for Gadget.
                      Other options are "voronoi" which forces the Voronoi kernel, "tophat" which forces a flat tophat
                      kernel (a good back up for large Arepo simulations) "quintic" for a quintic SPh kernel as used in modern SPH
                      and "cubic" or "sph" for an old-school cubic SPH kernel.
+                     Note "tophat" smooths the gas over about four neighbouring cells, which suppresses small-scale
+                     structure in the spectra, even after rescaling to the mean flux. "voronoi" does not, but is slower
+                     and does not work with MPI.
             use_external_Hz - user provided value for H(z) [km/s/Mpc] to be used
                      when converting comoving to velocity units.
                      If not proviced, will assume flat LCDM and compute it.
@@ -142,6 +152,7 @@ class Spectra:
         self.minwidth = 500.
         #Stopping criterion for optical depth: if a particle is adding less
         #than this to a pixel, stop the integration.
+        #For metal lines a value 1000 times smaller than this is used: see _do_interpolation_work.
         self.tautail = 1e-7
         try:
             self.snapshot_set = absn.AbstractSnapshotFactory(num, base, comm=self.comm)
@@ -308,6 +319,7 @@ class Spectra:
     def _save_file(self, f):
         """Saves to an open file handle, so it can be called by child classes which may want to save extra data."""
         grp = f.create_group("Header")
+        grp.attrs["version"] = SAVEFILE_VERSION
         grp.attrs["redshift"] = self.red
         grp.attrs["nbins"] = self.nbins
         grp.attrs["hubble"] = self.hubble
@@ -394,6 +406,10 @@ class Spectra:
             array[key] = self._load_sightlines(f[array_name][str(key[0])][str(key[1])][str(key[2])])
         else:
             raise ValueError("Not supported")
+        #Correct column densities from old files, which have no version. See SAVEFILE_VERSION.
+        #The total metal column, "Z", does not use an atomic mass and so was always correct.
+        if array_name == "colden" and key[0] != "Z" and f["Header"].attrs.get("version", 0) < 1:
+            array[key] = array[key] * line_data.PROTON_MASS_AMU
         f.close()
 
     def add_noise(self, snr, flux, spec_num=-1):
@@ -714,7 +730,12 @@ class Spectra:
         elem_den = np.asarray(elem_den, dtype=np.float64)
         temp = np.asarray(temp, dtype=np.float64)
         hh = np.asarray(hh, dtype=np.float64)
-        return _Particle_Interpolate(get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, self.tautail, pos, vel, elem_den, temp, hh, self.axis, self.cofm)
+        # For metal lines, we prefer a smaller tautail value.
+        # Metal lines can be very weak, and a particle whose peak optical depth is below tautail affects only 2 pixels.
+        tautail = self.tautail
+        if amumass > 4.5:
+            tautail /= 1000
+        return _Particle_Interpolate(get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh, self.axis, self.cofm)
 
     def get_mass_frac(self, elem, fn, npart):
         """Get the mass fraction of a given species from a snapshot.

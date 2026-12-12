@@ -11,14 +11,20 @@ import os.path
 
 _lines_cache_ = None
 
+#The proton mass in atomic mass units, m_p / m_u.
+PROTON_MASS_AMU = 1.007276
+
 class LineData(object):
     """Class to aggregate a number of lines from VPFIT tables. Reads from atom.dat,
     to get the results call get_line(species, ion), where ion is the transition number.
     At the moment only lowest level transition in each sequence is read."""
     def __init__(self, vpdat = None):
         self.species = ('H', 'He', 'C', 'N', 'O', 'Ne', 'Mg', 'Si', 'Fe')
-        #Put in the masses by hand for simplicity
-        self.masses = {'H': 1.00794,'He': 4.002602,'C': 12.011,'N': 14.00674,'O': 15.9994,'Ne': 20.18,'Mg': 24.3050,'Si': 28.0855,'Fe': 55.847 }
+        #Put in the masses by hand for simplicity. These are standard atomic weights, in atomic mass units (m_u).
+        atomic_weights = {'H': 1.00794,'He': 4.002602,'C': 12.011,'N': 14.00674,'O': 15.9994,'Ne': 20.18,'Mg': 24.3050,'Si': 28.0855,'Fe': 55.847 }
+        #Convert to units of the proton mass, as everything which uses these masses
+        #multiplies them by the proton mass.
+        self.masses = {elem: weight / PROTON_MASS_AMU for (elem, weight) in atomic_weights.items()}
         #9 empty lists, one list per species
         self.lines = {}
         if vpdat is None:
@@ -42,7 +48,7 @@ class LineData(object):
         return len(self.lines)
 
     def get_mass(self, specie):
-        """Get the mass in amu for a species"""
+        """Get the mass of a species, in units of the proton mass (not amu)"""
         return self.masses[specie]
 
 class Line(object):

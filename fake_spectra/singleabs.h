@@ -1,12 +1,19 @@
 #ifndef SINGLE_ABSORBER_H
 #define SINGLE_ABSORBER_H
 
+#include <algorithm>
 #include <cmath>
 #include <cassert>
 #include "Faddeeva.h"
 #include "fastvoigt.h"
 
+/* Number of intervals used to integrate the SPH kernel for the column density,
+ * and the minimum number used to integrate across a particle for the optical depth.
+ * The minimum for the optical depth is doubled for the top hat and voronoi kernels: see absorber_ngrid.*/
 #define NGRID 8
+/* Maximum number of intervals across a particle for the optical depth, for all kernels.
+ * Bounds the cost and the storage for (unphysically) wide and cold particles.*/
+#define NGRID_MAX 256
 #define TOP_HAT_KERNEL 0
 #define SPH_CUBIC_SPLINE 1
 #define VORONOI_MESH 2
@@ -45,8 +52,8 @@ inline double sph_quintic_kernel(const double q)
 
 
 
-/* Compute the Voigt profile, which is the real part of the 
- * Faddeeva (complex probability) function of the variable 
+/* Compute the Voigt profile, which is the real part of the
+ * Faddeeva (complex probability) function of the variable
  * w = u + i a
  * So that F(w) = H(a,u) + i J(a,u) = exp(-w^2) erfc(-iw)
  * Arguments:
@@ -63,6 +70,32 @@ inline double profile(const double uu, const double aa)
     std::complex<double> ww ( uu , aa);
     std::complex<double> result = Faddeeva::w(ww);
     return result.real();
+}
+
+/* Find the number of intervals with which to sample the particle in velocity space,
+ * when convolving it with the broadening function. The samples must resolve the thermal
+ * broadening: if they are spaced much more widely than btherm, a smooth particle
+ * is split into a comb of separate narrow lines.
+ *
+ * The SPH kernels go smoothly to zero at the edge, so a spacing of btherm is enough.
+ * The top hat and voronoi kernels have a sharp edge, where the error in the
+ * integral is (spacing/btherm)^2, so use twice as many intervals: a spacing of btherm/2
+ * and a minimum of 2*NGRID.
+ * Either way the error in the optical depth is <~ 1% of the peak, unless
+ * the particle is so wide that we reach NGRID_MAX.
+ * Arguments:
+ * vhigh: half the width of the particle along the sightline in velocity units (km/s)
+ * btherm: thermal b parameter: sqrt(2kT/m)
+ * kernel: the kernel type
+ */
+inline int absorber_ngrid(const double vhigh, const double btherm, const int kernel)
+{
+    double ngrid = std::max(1.*NGRID, ceil(2.*vhigh/btherm));
+    if(kernel == TOP_HAT_KERNEL || kernel == VORONOI_MESH)
+        ngrid *=2;
+    //Limit after doubling, as NGRID_MAX sets the size of the arrays in SingleAbsorber,
+    //and before converting to an integer, so that a tiny btherm cannot overflow.
+    return static_cast<int>(std::min(ngrid, 1.*NGRID_MAX));
 }
 
 class SingleAbsorber
@@ -95,11 +128,13 @@ class SingleAbsorber
                 /*Neither the sample points of the inner integral nor the kernel weight
                  * at each of them depends on the bin, so find them once per particle
                  * instead of once per bin. Because we are integrating over the whole
-                 * sph kernel, the first and last points have q = 1 and so zero weight,
-                 * and are not stored: nor is any other point outside the kernel.*/
-                const double deltav=2.*m_vhigh/NGRID;
+                 * kernel, the first and last points are at its edge, q = 1.
+                 * Points with zero weight are not stored. For the SPH kernels only, this
+                 * includes the first and last points.*/
+                const int ngrid = absorber_ngrid(m_vhigh, btherm, kernel);
+                const double deltav=2.*m_vhigh/ngrid;
                 m_npoint = 0;
-                for(int i=1; i<NGRID; ++i)
+                for(int i=0; i<=ngrid; ++i)
                 {
                     const double vv = i*deltav-m_vhigh;
                     const double q = sqrt(vdr2+vv*vv)/vsmooth;
@@ -110,6 +145,10 @@ class SingleAbsorber
                         weight = sph_quintic_kernel(q);
                     else if(kernel == VORONOI_MESH)
                         weight = 1;
+                    /* This is the midpoint rule: points at the edges
+                     * are down-weighted by a factor of two.*/
+                    if(i == 0 || i == ngrid)
+                        weight /= 2;
                     if(weight == 0)
                         continue;
                     m_vv[m_npoint] = vv;
@@ -142,8 +181,6 @@ class SingleAbsorber
             }
             const int npoints = 2*ceil((vhigh - vlow)/(btherm/2.)/2)+1.;
             double total = tau_kern_inner(vlow)/2.;
-            //Note that the number of points does not need to be NGRID here,
-            //but it is for now.
             const double deltav=(vhigh-vlow)/(npoints-1);
             for(int i=1; i< npoints-1; ++i)
             {
@@ -193,8 +230,8 @@ class SingleAbsorber
         double m_vhigh;
         //The sample points of the inner integral, and the kernel weight there
         //multiplied by the integration measure.
-        double m_vv[NGRID];
-        double m_weight[NGRID];
+        double m_vv[NGRID_MAX+1];
+        double m_weight[NGRID_MAX+1];
         int m_npoint;
 };
 

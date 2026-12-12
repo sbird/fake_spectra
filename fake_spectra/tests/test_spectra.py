@@ -78,9 +78,11 @@ def eq_width_hist(self, elem, ion, line, dv=0.05, eq_cut = 0.02):
 """
 
 import os
+import h5py
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 
+from fake_spectra import spectra
 from fake_spectra import unitsystem
 from fake_spectra import spec_utils
 from fake_spectra import voigtfit
@@ -376,3 +378,46 @@ def testCpuCount(monkeypatch):
     #Both missing and the CPU count unknowable: still safe to divide work by.
     monkeypatch.setattr(os, "cpu_count", lambda: None)
     assert spec_utils.cpu_count() == 1
+
+def test_savefile_version(tmp_path):
+    """Check that the savefile stores a version, and that column densities (only)
+    are corrected, exactly once, when loaded from older files without one."""
+    colden = np.linspace(1e13, 1e20, 20).reshape(2, 10)
+
+    def load():
+        return spectra.Spectra(0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile="spec.hdf5", quiet=True)
+
+    def check(spec, factor):
+        np.testing.assert_allclose(spec.get_col_density("H", 1), factor*colden, rtol=1e-12)
+        #The total metal column density does not use an atomic mass
+        np.testing.assert_allclose(spec.get_col_density("Z", -1), colden, rtol=1e-12)
+        np.testing.assert_allclose(spec.get_tau("H", 1, 1215), colden/1e20, rtol=1e-12)
+
+    #Make a bare object with just enough in it to save
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    spec.savefile = str(tmp_path / "spec.hdf5")
+    spec.rank = 0
+    (spec.red, spec.nbins, spec.hubble, spec.box) = (3., 10, 0.7, 10000.)
+    (spec.OmegaM, spec.omegab, spec.OmegaLambda, spec.Hz) = (0.3, 0.05, 0.7, 300.)
+    (spec.discarded, spec.npart) = (0, np.zeros(6))
+    (spec.cofm, spec.axis) = (np.zeros((2, 3)), np.ones(2, dtype=np.int32))
+    spec.colden = {("H", 1): colden, ("Z", -1): colden}
+    spec.tau = {("H", 1, 1215): colden/1e20}
+    (spec.tau_obs, spec.velocity, spec.temp) = ({}, {}, {})
+    (spec.num_important, spec.dens_weight_dens) = ({}, {})
+    spec.save_file()
+    with h5py.File(spec.savefile, 'r') as ff:
+        assert ff["Header"].attrs["version"] == 1
+    check(load(), 1)
+    #Make it look like an old file
+    with h5py.File(spec.savefile, 'a') as ff:
+        del ff["Header"].attrs["version"]
+    old = load()
+    check(old, 1.007276)
+    #Saving an old file corrects it and updates the version, so it is not corrected again.
+    old = load()
+    old.save_file()
+    check(old, 1.007276)
+    with h5py.File(spec.savefile, 'r') as ff:
+        assert ff["Header"].attrs["version"] == 1
+    check(load(), 1.007276)
