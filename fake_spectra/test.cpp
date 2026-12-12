@@ -334,6 +334,67 @@ BOOST_FIXTURE_TEST_CASE(check_index_table, TestLines)
     BOOST_CHECK_EQUAL(nearby_array.part[nearby_array.offsets[8]],5);
 }
 
+/* Check that the segment of each line assigned to each cell is the part of the line
+ * closest to it, by comparing to a direct search.*/
+BOOST_AUTO_TEST_CASE(check_assign_cells)
+{
+    const double box = 100;
+    //Small numbers of particles check the periodic wrapping
+    const int nparts[7] = {1, 2, 3, 5, 30, 300, 3000};
+    srand48(42);
+    for(int trial = 0; trial < 140; trial++) {
+        const int npart = nparts[trial % 7];
+        std::vector<double> pos(3*npart), hh(npart, box);
+        for(int i = 0; i < 3*npart; i++) {
+            pos[i] = box*drand48();
+            //Put some on a lattice, so that some cells are at the same place along the line,
+            //or exactly the same distance from it.
+            if(trial % 3 == 0)
+                pos[i] = 10*floor(pos[i]/10);
+        }
+        double cofm[9];
+        for(int i = 0; i < 9; i++)
+            cofm[i] = (trial % 2 ? box*drand48() : 10*floor(10*drand48()));
+        const int axis[3] = {1, 2, 3};
+        IndexTable tab(cofm, axis, 3, box);
+        const NearParticles near = tab.get_near_particles(&pos[0], &hh[0], npart);
+        for(int line = 0; line < 3; line++) {
+            BOOST_REQUIRE_EQUAL(near.size(line), npart);
+            const std::vector<double> lim = tab.assign_cells(line, near, &pos[0]);
+            BOOST_REQUIRE_EQUAL(lim.size(), 2*npart);
+            //The segments cover the line once
+            double total = 0;
+            for(int i = 0; i < npart; i++) {
+                if(lim[2*i] > 2*box)
+                    continue;
+                BOOST_CHECK(lim[2*i] >= 0 && lim[2*i] <= box);
+                BOOST_CHECK(lim[2*i+1] >= lim[2*i]);
+                total += lim[2*i+1] - lim[2*i];
+            }
+            FLOATS_NEAR_TO(total, box);
+            //and each point is in the segment of the closest cell.
+            for(int k = 0; k < 200; k++) {
+                const double xx = box*drand48();
+                double mindist = 1e30, owndist = 1e30;
+                for(int i = 0; i < npart; i++) {
+                    double dx = fabs(pos[3*near.part[near.offsets[line]+i]+line] - xx);
+                    dx = std::min(dx, box - dx);
+                    const double dist = dx*dx + near.dr2[near.offsets[line]+i];
+                    mindist = std::min(mindist, dist);
+                    if((xx >= lim[2*i] && xx <= lim[2*i+1]) || (xx + box >= lim[2*i] && xx + box <= lim[2*i+1]))
+                        owndist = std::min(owndist, dist);
+                }
+                BOOST_CHECK_SMALL(owndist - mindist, 1e-8);
+            }
+        }
+    }
+    //No particles near a line
+    const double cofm[3] = {50, 50, 50}, pos[3] = {10, 10, 10}, hh[1] = {1};
+    const int axis[1] = {1};
+    IndexTable tab(cofm, axis, 1, box);
+    BOOST_CHECK(tab.assign_cells(0, tab.get_near_particles(pos, hh, 1), pos).empty());
+}
+
 BOOST_AUTO_TEST_CASE(check_profile)
 {
     //Check that the Voigt profile is as we expect.

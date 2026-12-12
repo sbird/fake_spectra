@@ -1,5 +1,5 @@
 #include "index_table.h"
-#include <stdio.h>
+#include <algorithm>
 #include <cmath>
 #include <cassert>
 #ifdef _OPENMP
@@ -127,79 +127,109 @@ NearParticles IndexTable::get_near_particles(const double pos[], const double hh
     return nearby;
 }
 
-double * IndexTable::assign_cells(const int line_i, const NearParticles& nearby, const double pos[])
+/* A cell which may own part of a sightline.*/
+struct LineCell
+{
+    //Position of the cell center along the line, relative to the first cell.
+    double x;
+    //Squared distance of the cell center from the line.
+    double dr2;
+    //Index in the list of particles near this line.
+    long long ind;
+    bool operator<(const LineCell& other) const
+    {
+        if(x != other.x)
+            return x < other.x;
+        if(dr2 != other.dr2)
+            return dr2 < other.dr2;
+        return ind < other.ind;
+    }
+};
+
+/* Find the segment of a sightline which is inside the Voronoi cell of each particle near it.
+ *
+ * A point x on the line belongs to the cell whose center minimises the squared distance
+ * (x - x_i)^2 + dr2_i. These are parabolas with the same shape, so any two of them cross exactly once,
+ * and the segments are the lower envelope of the parabolas. This can be found exactly with one pass
+ * over the cells sorted by x_i, keeping a stack of the cells which are on the envelope so far.
+ *
+ * The box is periodic. The cell with the smallest dr2 always owns the point on the line closest
+ * to its center, so cut the line there: we need the envelope between this cell and its own image one box away.
+ * Images of the other cells outside this range are always further away than the first cell or its image.
+ *
+ * Returns the lower and upper limits of the segment for each particle near the line, in elements 2*i and 2*i+1.
+ * The lower limit is in [0, boxsize). The upper limit is larger than boxsize if the segment wraps around the box.
+ * Both limits are 3*boxsize for a particle which does not own any of the line.*/
+std::vector<double> IndexTable::assign_cells(const int line_i, const NearParticles& nearby, const double pos[])
 {
     const long long first = nearby.offsets[line_i];
     const long long Ncells = nearby.size(line_i);
-    // printf("assigning parts of line %d to %d cells...\n", line_i, Ncells);
-    double * arr2 = new double [2*Ncells];
-    //Nothing is near this line, so there is nothing to assign the
-    //grid points to. The caller's particle loop is empty as well.
+    std::vector<double> limits(2*Ncells, 3*boxsize);
+    //Nothing is near this line, so there is nothing to assign.
     if(Ncells == 0)
-        return arr2;
-    // initialize
-    for(long long i = 0; i < 2*Ncells; ++i)
-        arr2[i] = 3*boxsize;
+        return limits;
+    const int ax = axis[line_i]-1;
+    //Find the cell closest to the line
+    long long imin = 0;
+    for(long long i = 1; i < Ncells; ++i)
+        if(nearby.dr2[first+i] < nearby.dr2[first+imin])
+            imin = i;
+    const double x0 = pos[3*nearby.part[first+imin]+ax];
+    //Sort the other cells by their distance along the line from this one.
+    std::vector<LineCell> cells;
+    cells.reserve(Ncells+1);
+    for(long long i = 0; i < Ncells; ++i) {
+        if(i == imin)
+            continue;
+        double x = fmod(pos[3*nearby.part[first+i]+ax] - x0, boxsize);
+        if(x < 0)
+            x += boxsize;
+        //Is further away than the first cell everywhere. The second condition is for roundoff.
+        if(x <= 0 || x >= boxsize)
+            continue;
+        cells.push_back({x, nearby.dr2[first+i], i});
+    }
+    std::sort(cells.begin(), cells.end());
+    //The periodic image of the first cell
+    cells.push_back({boxsize, nearby.dr2[first+imin], imin});
 
-    // divide each sightline into an array. grid size = RESO ckpc/h
-    const int N = int(boxsize/RESO);
-    const double reso = boxsize/N;
-
-    const int axis_i = axis[line_i];
-    const double yp = cofm[3*line_i+axis_i%3], zp = cofm[3*line_i+(axis_i+1)%3];
-    // loop over all grid points along the sightline
-    for(int i = 0; i < N; ++i)
-    {
-        // the default choice is the sightline points in the x direction
-        double xp = (i+0.5)*reso;
-        // find the particle index that this point along the sightline belongs to
-        double min_dist = boxsize;
-        long long min_ind = 0;
-        for(long long ind = 0; ind < Ncells; ++ind){
-            const long long ipart = nearby.part[first+ind];
-            double dx, dy, dz;
-            // take into account periodicity
-            dx = fabs(pos[3*ipart+axis_i-1]-xp);
-            if(dx > boxsize/2.) dx = boxsize - dx;
-            dy = fabs(pos[3*ipart+axis_i%3]-yp);
-            if(dy > boxsize/2.) dy = boxsize - dy;
-            dz = fabs(pos[3*ipart+(axis_i+1)%3]-zp);
-            if(dz > boxsize/2.) dz = boxsize - dz;
-            double dist = sqrt(dx*dx + dy*dy + dz*dz);
-            if(dist < min_dist){
-                min_dist = dist;
-                min_ind = ind;
+    //The envelope so far, and the place where each cell on it takes over from the one before.
+    std::vector<LineCell> env;
+    std::vector<double> start;
+    env.reserve(Ncells+1);
+    start.reserve(Ncells+1);
+    env.push_back({0, nearby.dr2[first+imin], imin});
+    start.push_back(0);
+    for(const LineCell& cell : cells) {
+        //At the same place as the last cell, but no closer to the line because of the sort order.
+        //The last cell considered is always at the back of the envelope.
+        if(cell.x == env.back().x)
+            continue;
+        double cross;
+        while(true) {
+            const LineCell& last = env.back();
+            cross = (last.x + cell.x)/2 + (cell.dr2 - last.dr2)/(cell.x - last.x)/2;
+            //The last cell is never the closest: remove it.
+            //The first cell is the closest to the line, so it always stays.
+            if(env.size() > 1 && cross <= start.back()) {
+                env.pop_back();
+                start.pop_back();
             }
+            else
+                break;
         }
-        //This changes sign in the special
-        //case where we have wrapped around the box.
-        //We can break here because we know all the remaining
-        //grid points will be close to this particle.
-        if(arr2[2*min_ind] < reso && xp > boxsize/2.+0.5*reso)
-        {
-            arr2[2*min_ind] = xp;
-            arr2[2*min_ind+1] += boxsize;
-            break;
-        }
-        //This asserts that we are advancing the maximal
-        //cell only one grid point.
-        if(xp > 1.5*reso + arr2[2*min_ind+1])
-        {
-            printf("Advanced pointer more than expected for cell: %d left=%f, right=%f\n", i, arr2[2*min_ind], arr2[2*min_ind+1]);
-            exit(1);
-        }
-        // Assign lowermost grid point if this is the first place
-        // this particle is close to.
-        if(arr2[2*min_ind] > 2*boxsize)
-            arr2[2*min_ind] = xp;
-        //Assign uppermost grid point
-        arr2[2*min_ind+1] = xp;
+        env.push_back(cell);
+        start.push_back(cross);
     }
-
-    for(long long i = 0; i < Ncells; ++i){
-        arr2[2*i] -= 0.5*reso;
-        arr2[2*i+1] += 0.5*reso;
+    //The last entry is the image of the first cell, which owns both ends of the range.
+    const size_t last = env.size()-1;
+    start[0] = start[last] - boxsize;
+    for(size_t i = 0; i < last; ++i) {
+        double low = x0 + start[i];
+        const double shift = boxsize*floor(low/boxsize);
+        low -= shift;
+        limits[2*env[i].ind] = low;
+        limits[2*env[i].ind+1] = low + (start[i+1] - start[i]);
     }
-
-    return arr2;
+    return limits;
 }

@@ -81,8 +81,8 @@ class Spectra:
                      kernel (a good back up for large Arepo simulations) "quintic" for a quintic SPh kernel as used in modern SPH
                      and "cubic" or "sph" for an old-school cubic SPH kernel.
                      Note "tophat" smooths the gas over about four neighbouring cells, which suppresses small-scale
-                     structure in the spectra, even after rescaling to the mean flux. "voronoi" does not, but is slower
-                     and does not work with MPI.
+                     structure in the spectra, even after rescaling to the mean flux. "voronoi" does not, but it
+                     loads all snapshot segments at once, so needs more memory, and does not work with MPI.
             use_external_Hz - user provided value for H(z) [km/s/Mpc] to be used
                      when converting comoving to velocity units.
                      If not proviced, will assume flat LCDM and compute it.

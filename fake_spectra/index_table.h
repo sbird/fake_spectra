@@ -4,8 +4,6 @@
 #include <vector>
 #include <cmath>
 
-#define RESO 0.1 // for arepo
-
 /* The particles near each sightline, stored compressed: the entries for
  * line i are the range [offsets[i], offsets[i+1]) of part and dr2, in
  * increasing particle order.
@@ -178,7 +176,8 @@ public:
 
   //Find the particles near each line.
   NearParticles get_near_particles(const double pos[], const double hh[], const long long npart);
-  double * assign_cells(const int i, const NearParticles& nearby, const double pos[]);
+  //Find the segment of a line which is inside the Voronoi cell of each particle near it.
+  std::vector<double> assign_cells(const int i, const NearParticles& nearby, const double pos[]);
 
   //Get the axis of a line
   inline int get_axis(const int iproc)
