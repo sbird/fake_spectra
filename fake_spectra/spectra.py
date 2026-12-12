@@ -714,7 +714,12 @@ class Spectra:
         elem_den = np.asarray(elem_den, dtype=np.float64)
         temp = np.asarray(temp, dtype=np.float64)
         hh = np.asarray(hh, dtype=np.float64)
-        return _Particle_Interpolate(get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, self.tautail, pos, vel, elem_den, temp, hh, self.axis, self.cofm)
+        # For metal lines, we prefer a smaller tautail value.
+        # Metal lines can be very narrow and a large tautail may leave only 2 pixels affected by each line.
+        tautail = self.tautail
+        if amumass > 4.5:
+            tautail /= 1000
+        return _Particle_Interpolate(get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh, self.axis, self.cofm)
 
     def get_mass_frac(self, elem, fn, npart):
         """Get the mass fraction of a given species from a snapshot.
