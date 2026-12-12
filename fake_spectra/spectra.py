@@ -142,6 +142,7 @@ class Spectra:
         self.minwidth = 500.
         #Stopping criterion for optical depth: if a particle is adding less
         #than this to a pixel, stop the integration.
+        #For metal lines a value 1000 times smaller than this is used: see _do_interpolation_work.
         self.tautail = 1e-7
         try:
             self.snapshot_set = absn.AbstractSnapshotFactory(num, base, comm=self.comm)
@@ -715,7 +716,7 @@ class Spectra:
         temp = np.asarray(temp, dtype=np.float64)
         hh = np.asarray(hh, dtype=np.float64)
         # For metal lines, we prefer a smaller tautail value.
-        # Metal lines can be very narrow and a large tautail may leave only 2 pixels affected by each line.
+        # Metal lines can be very weak, and a particle whose peak optical depth is below tautail affects only 2 pixels.
         tautail = self.tautail
         if amumass > 4.5:
             tautail /= 1000

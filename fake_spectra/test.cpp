@@ -384,6 +384,44 @@ BOOST_AUTO_TEST_CASE(check_single_absorber)
     FLOATS_APPROX_NEAR_TO(sing4.tau_kern_outer(-5,5),corr*27.1978);
 }
 
+BOOST_AUTO_TEST_CASE(check_absorber_ngrid)
+{
+    //Narrow particles use the minimum
+    BOOST_CHECK_EQUAL(absorber_ngrid(0, 2, SPH_CUBIC_SPLINE), NGRID);
+    BOOST_CHECK_EQUAL(absorber_ngrid(8, 2, SPH_CUBIC_SPLINE), NGRID);
+    //which is doubled for kernels with a sharp edge
+    BOOST_CHECK_EQUAL(absorber_ngrid(4, 2, TOP_HAT_KERNEL), 2*NGRID);
+    BOOST_CHECK_EQUAL(absorber_ngrid(4, 2, VORONOI_MESH), 2*NGRID);
+    //Wide ones resolve the thermal broadening
+    BOOST_CHECK_EQUAL(absorber_ngrid(80, 2, SPH_CUBIC_SPLINE), 80);
+    BOOST_CHECK_EQUAL(absorber_ngrid(80, 2, SPH_QUINTIC_SPLINE), 80);
+    BOOST_CHECK_EQUAL(absorber_ngrid(80, 2, TOP_HAT_KERNEL), 160);
+    BOOST_CHECK_EQUAL(absorber_ngrid(80, 2, VORONOI_MESH), 160);
+    //and very wide ones are limited, to the same maximum for all kernels
+    BOOST_CHECK_EQUAL(absorber_ngrid(1e4, 1e-10, SPH_CUBIC_SPLINE), NGRID_MAX);
+    BOOST_CHECK_EQUAL(absorber_ngrid(1e4, 1e-10, TOP_HAT_KERNEL), NGRID_MAX);
+}
+
+/* A uniform particle convolved with a gaussian is a difference of error functions.
+ * Check we reproduce this for particles much wider than the thermal broadening.*/
+BOOST_AUTO_TEST_CASE(check_wide_absorber)
+{
+    const double bb = 2.4;
+    for(double vhigh = 1; vhigh < 200; vhigh *= 2)
+    {
+        SingleAbsorber tophat(bb, 0, vhigh, 1.e-8, TOP_HAT_KERNEL);
+        //The mesh kernel takes the limits of the segment, and has no normalisation
+        SingleAbsorber mesh(bb, 10, 10+2*vhigh, 1.e-8, VORONOI_MESH);
+        const double peak = bb*sqrt(M_PI)*erf(vhigh/bb);
+        for(double vv = 0; vv < vhigh + 3*bb; vv += 0.1*bb)
+        {
+            const double exact = bb*sqrt(M_PI)/2*(erf((vhigh-vv)/bb) + erf((vhigh+vv)/bb));
+            BOOST_CHECK_SMALL(tophat.tau_kern_outer(vv,vv)*4*M_PI/3 - exact, 0.0125*peak);
+            BOOST_CHECK_SMALL(mesh.tau_kern_outer(vv,vv) - exact, 0.0125*peak);
+        }
+    }
+}
+
 #define  BOLTZMANN  1.3806504e-16  /*  ergs K-1 or cm2 g s-2 K-1 */
 #define  PROTONMASS  1.67262178e-24 /* 1 a.m.u */
 //Little macros to help in the below
