@@ -190,9 +190,10 @@ class GasProperties(object):
         Returns:
                 rho_thresh in units of H atoms/cm^3
         """
-        #Some constants and unit systems
+        #The constants below are in the default Gadget units, whatever the units of this snapshot.
+        units = unitsystem.UnitSystem()
         #Internal velocity unit : 1 km/s in cm/s
-        UnitTime_in_s = (self.units.UnitLength_in_cm/self.units.UnitVelocity_in_cm_per_s)
+        UnitTime_in_s = (units.UnitLength_in_cm/units.UnitVelocity_in_cm_per_s)
         hy_mass = 0.76 # Primordial Hydrogen massfrac
 
         #Supernova timescale in s
@@ -211,7 +212,7 @@ class GasProperties(object):
 
         #This is the hard-coded "very high density" at which the cooling rate is computed
         #in the Gadget 2-phase SFR model.
-        rhoinf = 277.476 * self.units.UnitDensity_in_cgs*self.hubble**2
+        rhoinf = 277.476 * units.UnitDensity_in_cgs*self.hubble**2
         #The cooling time for cold clouds, as computed inside the Gadget star-forming model.
         tcool = 4.64419e-10 * UnitTime_in_s/self.hubble
 

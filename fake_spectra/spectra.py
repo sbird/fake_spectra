@@ -49,8 +49,10 @@ def _get_cloudy_table(red, cdir=None):
 #           Velocities are too low by sqrt(a), because the conversion to peculiar velocity was done twice.
 #           Column densities and velocities are corrected when they are loaded.
 #Version 1: first version to be stored. Number densities use the correct atomic masses
-#           and velocities are physical peculiar velocities.
+#           and velocities are physical peculiar velocities. The unit system is in the header.
 SAVEFILE_VERSION = 1
+#The attributes of UnitSystem which define it, stored in the savefile header.
+UNIT_NAMES = ("UnitLength_in_cm", "UnitMass_in_g", "UnitVelocity_in_cm_per_s")
 
 class Spectra:
     """Class to interpolate particle densities along a line of sight and calculate their absorption
@@ -69,7 +71,9 @@ class Spectra:
             savedir - Directory of file to save spectra to.
             reload_file - if true, ignore save spectra and regenerate from the snapshot.
             load_halo - Whether to load the halo catalogue
-            units - If not None, UnitSystem instance which overrides the default units read from the simulation.
+            units - If not None, UnitSystem instance which overrides the units read from the simulation.
+                    If None, use the units in the snapshot header, or kpc/h, 10^10 M_sun/h and km/s if it has none.
+                    The units are stored in the savefile, so are not needed when reloading from it.
             sf_neutral - bug fix for certain Gadget versions. See gas_properties.py
             quiet - Whether to output debug messages
             load_snapshot - Does nothing, preserved for backwards compatibility
@@ -116,11 +120,8 @@ class Spectra:
             self.comm = None
             self.rank = 0
             self.size = 1
-        #Create the unit system
-        if units is not None:
-            self.units = units
-        else:
-            self.units = unitsystem.UnitSystem()
+        #The unit system. If None, this is set from the snapshot or savefile below.
+        self.units = units
         #Empty dictionary to add results to
         self.tau_obs = {}
         self.tau = {}
@@ -214,12 +215,9 @@ class Spectra:
             self.OmegaLambda = self.snapshot_set.get_header_attr("OmegaLambda")
             #Calculate omega_baryon (approximately only for HDF5)
             self.omegab = self.snapshot_set.get_omega_baryon()
-            #Get the unit system.
-            try:
+            #Get the unit system, unless the user chose one.
+            if self.units is None:
                 self.units = self.snapshot_set.get_units()
-            except KeyError:
-                if not quiet:
-                    print('No units found. Using kpc/kms/10^10Msun by default')
             #user defined Hubble parameter at the relevant redshift [km/s/Mpc]
             if use_external_Hz:
                 self.Hz=use_external_Hz
@@ -329,6 +327,8 @@ class Spectra:
         grp.attrs["discarded"] = self.discarded
         grp.attrs["npart"] = self.npart
         grp.attrs["Hz"] = self.Hz
+        for name in UNIT_NAMES:
+            grp.attrs[name] = getattr(self.units, name)
         grp = f.create_group("spectra")
         grp["cofm"] = self.cofm
         grp["axis"] = self.axis
@@ -549,6 +549,27 @@ class Spectra:
                 self.Hz = grid_file.attrs["Hz"]
             else:
                 self.Hz = None
+            self._load_units(grid_file)
+
+    def _load_units(self, header):
+        """Set the unit system from the header of a savefile."""
+        #Note getattr: as for _load_sightlines
+        units = getattr(self, "units", None)
+        if all(name in header.attrs for name in UNIT_NAMES):
+            self.units = unitsystem.UnitSystem(**{name : header.attrs[name] for name in UNIT_NAMES})
+            #The spectra were computed with the units in the file, so it is too late to change them.
+            if units is not None:
+                for name in UNIT_NAMES:
+                    if not np.isclose(getattr(units, name), getattr(self.units, name), rtol=1e-4, atol=0):
+                        raise ValueError("%s is %g, but the savefile used %g. Use reload_file=True to change the units." %
+                                         (name, getattr(units, name), getattr(self.units, name)))
+        elif units is None:
+            #Older files do not have the units stored, but used those of the snapshot.
+            try:
+                self.units = self.snapshot_set.get_units()
+            except AttributeError:
+                #There is no snapshot
+                self.units = unitsystem.UnitSystem()
 
     def _need_temp(self, elem, ion, get_tau):
         """Do we need to load the temperature? It is used for the line width when computing tau,
@@ -639,6 +660,9 @@ class Spectra:
         temp = np.zeros(1)
         if get_tau:
             vel = self.snapshot_set.get_peculiar_velocity(0, segment=fn)
+            #From internal units to km/s
+            if abs(self.units.UnitVelocity_in_cm_per_s /1e5 - 1) > 0.01:
+                vel *= self.units.UnitVelocity_in_cm_per_s/1e5
         #gas density amu / cm^3. This sets the physical state of the gas.
         den = self.gasprop.get_code_rhoH(0, segment=fn)
         #Density each particle contributes to the interpolation. For SPH this is not the gas density, which

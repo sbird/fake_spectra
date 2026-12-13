@@ -390,7 +390,7 @@ def savable_spectra(cls, tmp_path):
     #At z = 3, sqrt(a) = 1/2.
     (spec.red, spec.nbins, spec.hubble, spec.box) = (3., 10, 0.7, 10000.)
     (spec.OmegaM, spec.omegab, spec.OmegaLambda, spec.Hz) = (0.3, 0.05, 0.7, 300.)
-    (spec.discarded, spec.npart) = (0, np.zeros(6))
+    (spec.discarded, spec.npart, spec.units) = (0, np.zeros(6), unitsystem.UnitSystem())
     (spec.cofm, spec.axis) = (np.zeros((2, 3)), np.ones(2, dtype=np.int32))
     (spec.tau_obs, spec.tau, spec.colden, spec.velocity) = ({}, {}, {}, {})
     (spec.temp, spec.num_important, spec.dens_weight_dens) = ({}, {}, {})
@@ -524,7 +524,7 @@ def fake_spectra_object(splits, kernel):
     spec.dvbin = spec.box/spec.nbins
     (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-7, False)
     (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))
-    (spec.MPI, spec.rank) = (None, 0)
+    (spec.MPI, spec.rank, spec.units) = (None, 0, unitsystem.UnitSystem())
     (spec.colden, spec.velocity, spec.temp, spec.dens_weight_dens) = ({}, {}, {}, {})
     return spec
 

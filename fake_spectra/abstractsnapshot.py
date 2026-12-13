@@ -111,19 +111,21 @@ class AbstractSnapshot(object):
             return mass
 
     def get_units(self):
-        """Get the base scales for the unit system."""
-        try:
-            length = self.get_header_attr("UnitLength_in_cm")
-            mass = self.get_header_attr("UnitMass_in_g")
-            vel = self.get_header_attr("UnitVelocity_in_cm_per_s")
-            units = unitsystem.UnitSystem(UnitLength_in_cm=length, UnitMass_in_g=mass, UnitVelocity_in_cm_per_s=vel)
-        except KeyError:
-            print("Warning: Using default (kpc,10^10Msun, km/s) units.")
-            units = unitsystem.UnitSystem()
-        return units
+        """Get the base scales for the unit system. Any which are not in the header use the default."""
+        scales = {}
+        missing = []
+        for name in ("UnitLength_in_cm", "UnitMass_in_g", "UnitVelocity_in_cm_per_s"):
+            try:
+                scales[name] = self.get_header_attr(name)
+            except KeyError:
+                missing.append(name)
+        if missing:
+            print("Warning: %s not in snapshot header. Using default (from kpc/h, 10^10 Msun/h, km/s)." % ", ".join(missing))
+        return unitsystem.UnitSystem(**scales)
 
     def get_peculiar_velocity(self, part_type, segment):
-        """Get the peculiar velocity in internal units. Converts out the various Gadget comoving a factors."""
+        """Get the peculiar velocity in internal units: multiply by UnitVelocity_in_cm_per_s for cm/s.
+        Converts out the various Gadget comoving a factors."""
         vel = self.get_data(part_type, "Velocities", segment = segment)
         atime = self.get_header_attr("Time")
         vel *= np.sqrt(atime)
