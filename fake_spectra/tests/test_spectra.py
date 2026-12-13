@@ -557,6 +557,23 @@ def test_voronoi_segments():
     for func in ("get_density", "get_temp", "get_velocity", "get_dens_weighted_density"):
         np.testing.assert_allclose(getattr(one, func)("H", 1), getattr(many, func)("H", 1), rtol=1e-5)
 
+def test_voronoi_tau_box_edge():
+    """Check that a cell which starts exactly at the edge of the box absorbs like any other.
+    With uniform gas on a regular grid every pixel should have the same optical depth, wherever the grid starts."""
+    taus = []
+    for shift in (0, 3.):
+        spec = fake_spectra_object([0, 10], 2)
+        data = spec.snapshot_set.data
+        data["Position"][:, 0] = (data["Position"][:, 0] + shift) % spec.box
+        data["Velocity"][:] = 0
+        #Large enough that tautail is negligible
+        data["Density"][:] = 1e11
+        data["Temperature"][:] = 1e4
+        taus.append(spec.compute_spectra("H", 1, 1215, True)[0])
+    assert np.min(taus[0]) > 0
+    np.testing.assert_allclose(taus[0], np.mean(taus[0]), rtol=1e-3)
+    np.testing.assert_allclose(taus[1], np.mean(taus[0]), rtol=1e-3)
+
 def test_find_all_particles():
     """Check we find the particles in every segment"""
     spec = fake_spectra_object([0, 3, 3, 10], 0)

@@ -473,12 +473,15 @@ BOOST_AUTO_TEST_CASE(check_wide_absorber)
         SingleAbsorber tophat(bb, 0, vhigh, 1.e-8, TOP_HAT_KERNEL);
         //The mesh kernel takes the limits of the segment, and has no normalisation
         SingleAbsorber mesh(bb, 10, 10+2*vhigh, 1.e-8, VORONOI_MESH);
+        //A segment which starts at the edge of the box
+        SingleAbsorber edge(bb, 0, 2*vhigh, 1.e-8, VORONOI_MESH);
         const double peak = bb*sqrt(M_PI)*erf(vhigh/bb);
         for(double vv = 0; vv < vhigh + 3*bb; vv += 0.1*bb)
         {
             const double exact = bb*sqrt(M_PI)/2*(erf((vhigh-vv)/bb) + erf((vhigh+vv)/bb));
             BOOST_CHECK_SMALL(tophat.tau_kern_outer(vv,vv)*4*M_PI/3 - exact, 0.0125*peak);
             BOOST_CHECK_SMALL(mesh.tau_kern_outer(vv,vv) - exact, 0.0125*peak);
+            BOOST_CHECK_SMALL(edge.tau_kern_outer(vv,vv) - exact, 0.0125*peak);
         }
     }
 }

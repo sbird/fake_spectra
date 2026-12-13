@@ -120,11 +120,11 @@ class SingleAbsorber
             btherm(bth_i), vdr2(vdr2_i), vsmooth(vsm_i), aa(aa_i), kernel(kernel_i),
             m_vhigh((vsmooth*vsmooth > vdr2 ? sqrt(vsmooth*vsmooth-vdr2) : 0))
             {
+                /*For the mesh, vdr2 and vsmooth are the lower and upper limits of the segment of the
+                 * sightline inside the cell. Only the distance between them matters: the lower limit
+                 * is often exactly zero, for a cell which starts at the edge of the box.*/
                 if(kernel == VORONOI_MESH)
-                {
-                    if(vdr2 > 0 && vsmooth > 0) m_vhigh = (vsmooth - vdr2)/2.;
-                    else m_vhigh = 0;
-                }
+                    m_vhigh = std::max(0., (vsmooth - vdr2)/2.);
                 /*Neither the sample points of the inner integral nor the kernel weight
                  * at each of them depends on the bin, so find them once per particle
                  * instead of once per bin. Because we are integrating over the whole
