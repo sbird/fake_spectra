@@ -1257,7 +1257,7 @@ class Spectra:
         #Avg density in g/cm^3 (comoving)
         rho_DLA = self._rho_abs(thresh)
         # 1e8 M_sun/Mpc^3 in g/cm^3
-        conv = 0.01 * self.units.UnitMass_in_g / self.units.UnitLength_in_cm**3
+        conv = 1e8 * self.units.SolarMass_in_g / 3.085678e24**3
         return rho_DLA / conv
 
     def omega_abs(self, thresh=10**20.3, upthresh=1e40, elem="H", ion=1):

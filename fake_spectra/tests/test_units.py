@@ -138,3 +138,18 @@ def test_units_old_savefile(tmp_path):
     (base / "snap_003.hdf5").unlink()
     check_units(reload_spectra(base), DEFAULT)
     check_units(reload_spectra(base, units=OTHER), OTHER)
+
+@pytest.mark.parametrize("units", [DEFAULT, OTHER])
+def test_rho_dla(tmp_path, units):
+    """rho_DLA should be the same density as omega_DLA, in 10^8 M_sun/Mpc^3"""
+    write_snapshot(tmp_path / "snap", units)
+    length = units.UnitLength_in_cm/DEFAULT.UnitLength_in_cm
+    cofm = np.random.default_rng(5).uniform(0, BOX, (20, 3))/length
+    spec = spectra.Spectra(3, str(tmp_path / "snap"), cofm, np.arange(20) % 3 + 1, res=None, nbins=50, reload_file=True, quiet=True)
+    spec.colden[("H", 1)] = np.full((20, 50), 1e19)
+    rho = spec.rho_DLA()
+    #rho_crit is 2.775e11 h^2 M_sun / Mpc^3
+    np.testing.assert_allclose(rho*1e8, spec.omega_abs()*2.775e11*0.7**2, rtol=1e-3)
+    #Column density of 5e20 over the size of the box, by hand: comoving g/cm^2 / comoving cm, then to M_sun/Mpc^3.
+    by_hand = 5e20*1.6735e-24/4**2/(BOX/1e3/0.7*3.0857e24)/1.989e33*3.0857e24**3/1e8
+    np.testing.assert_allclose(rho, by_hand, rtol=2e-3)

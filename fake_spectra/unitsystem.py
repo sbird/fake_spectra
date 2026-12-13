@@ -17,6 +17,8 @@ class UnitSystem(object):
         self.UnitInternalEnergy_in_cgs = self.UnitVelocity_in_cm_per_s**2
         #Speed of light in cm/s
         self.light = 2.99e10
+        #Solar mass in g. The same value as in the default UnitMass_in_g.
+        self.SolarMass_in_g = 1.98892e33
         #proton mass in g
         self.protonmass=1.67262178e-24
         #Boltzmann constant (cgs)
