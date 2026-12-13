@@ -63,7 +63,9 @@ class Spectra:
                    The box is periodic, so positions outside it are the same as those one box length away.
             axis - axis along which to put the sightline. Can be None if reloading from a savefile.
         Optional arguments:
-            res - Pixel width of the spectrum in km/s
+            nbins - Number of pixels in each spectrum. If set, res is not used when making new spectra.
+            res - Pixel width of the spectrum in km/s. If neither this nor nbins is set, new spectra use 1 km/s.
+                  If loading from a savefile, the pixel width is that of the file, and if this is set it must match.
             spec_res - Resolution of the simulated spectrograph in km/s. Note this is not the pixel width.
                        Spectra will be convolved with a Gaussian of this rms on loading from disc.
             cdir - Directory containing cloudy tables.
@@ -101,7 +103,7 @@ class Spectra:
                      all of it. Everything per-sightline (cofm, axis, NumLos, and the lazily
                      loaded optical depths and column densities) refers to the subset.
     """
-    def __init__(self, num, base, cofm, axis, MPI=None, nbins=None, res=1., cdir=None, savefile="spectra.hdf5",
+    def __init__(self, num, base, cofm, axis, MPI=None, nbins=None, res=None, cdir=None, savefile="spectra.hdf5",
                  savedir=None, reload_file=False, spec_res = 0,load_halo=False, units=None, sf_neutral=True, turn_off_selfshield=False,
                  quiet=False, load_snapshot=True, gasprop=None, gasprop_args=None, kernel=None, use_external_Hz=None,
                  sightlines=None):
@@ -243,14 +245,11 @@ class Spectra:
         self.NumLos = np.size(self.axis)
         # specify pixel width and number of pixels in spectra
         if reload_file:
-            # if reloading from snapshot, pixel width must have been defined
-            if res is None:
-                if nbins is not None:
-                    self.nbins = nbins
-                    res = self.vmax/(1.*nbins)
-                else:
-                    raise ValueError('pixel width (res) not provided')
-            if nbins is None:
+            if nbins is not None:
+                self.nbins = nbins
+            else:
+                if res is None:
+                    res = 1.
                 # nbins must be an integer
                 self.nbins=int(self.vmax/res)
             # velocity bin size (kms^-1)

@@ -21,9 +21,9 @@ class GriddedSpectra(spectra.Spectra):
             Number of skewers per side of the grid in the transverse direction
         MPI : object, optional
             MPI communicator
-        res : float, required if `nbins` is not provided
-            Resolution of the skewers in km/s
-        nbins : int, required if `res` is not provided
+        res : float, optional
+            Resolution of the skewers in km/s. The default is 1 km/s, if `nbins` is not provided
+        nbins : int, optional
             Number of bins in the skewers
         savefile : str, optional
             Name of the file to save the spectra
