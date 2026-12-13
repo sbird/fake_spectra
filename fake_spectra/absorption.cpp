@@ -48,7 +48,8 @@ const VoigtTable voigt_table;
  * int_zlow^zhigh K(q) dz
  *
  * Normalized such that 4 pi int_{q < 1} K(q) q^2 dq = 1
- * (this matches the definition used in gadget for the smoothing length!)
+ * where the kernel reaches zero at q = 1, so h is the SmoothingLength in a gadget snapshot.
+ * A particle then has mass dens * h^3, so dens must be m / h^3, not the gas density.
  * and q^2 = (b^2 + z^2)/h^2, implying that (since int_{q<1} K(q) q^2 dq = 1/32)
  * we want a normalisation of 32/(4*pi)
  *

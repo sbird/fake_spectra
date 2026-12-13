@@ -490,6 +490,9 @@ class FakeSnap:
     def get_code_rhoH(self, part_type, segment):
         """Density"""
         return self.get_data(part_type, "Density", segment)
+    def get_interp_rhoH(self, part_type, segment, smooth):
+        """Density each cell contributes to the interpolation: not used by the voronoi kernel"""
+        return 10*self.get_data(part_type, "Density", segment)/smooth**3
     def get_temp(self, part_type, segment):
         """Temperature"""
         return self.get_data(part_type, "Temperature", segment)

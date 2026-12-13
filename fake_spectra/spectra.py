@@ -82,6 +82,8 @@ class Spectra:
                      Other options are "voronoi" which forces the Voronoi kernel, "tophat" which forces a flat tophat
                      kernel (a good back up for large Arepo simulations) "quintic" for a quintic SPh kernel as used in modern SPH
                      and "cubic" or "sph" for an old-school cubic SPH kernel.
+                     HDF5 snapshots do not say which SPH kernel they used, and we assume it is cubic:
+                     set "quintic" for a Gadget-3 compiled with QUINTIC_KERNEL.
                      Note "tophat" smooths the gas over about four neighbouring cells, which suppresses small-scale
                      structure in the spectra, even after rescaling to the mean flux. "voronoi" does not, but it
                      loads all snapshot segments at once, so needs more memory, and does not work with MPI.
@@ -616,9 +618,11 @@ class Spectra:
 
     def _read_particle_data(self, fn, elem, ion, get_tau, get_species_den=False):
         """Read the particle data for a single interpolation.
-        If get_species_den is True, an extra array is returned containing the density of
+        If get_species_den is True, an extra array is returned containing the gas density of
         this element in all ionisation states. It is on the same particles as
-        the ionic density, so the two can be multiplied together."""
+        the ionic density, so the two can be multiplied together.
+        Note the ionic density is what each particle contributes to the interpolation:
+        for SPH this is less than the density of the gas."""
         #Sentinel returned when there is nothing near a sightline.
         empty = (False, False, False, False, False, False) + ((False,) if get_species_den else ())
         #These two are needed in full to find the particles near a sightline,
@@ -634,8 +638,15 @@ class Spectra:
         temp = np.zeros(1)
         if get_tau:
             vel = self.snapshot_set.get_peculiar_velocity(0, segment=fn)
-        #gas density amu / cm^3
+        #gas density amu / cm^3. This sets the physical state of the gas.
         den = self.gasprop.get_code_rhoH(0, segment=fn)
+        #Density each particle contributes to the interpolation. For SPH this is not the gas density, which
+        #already includes the neighbouring particles: see get_interp_rhoH. The voronoi kernel finds
+        #the extent of each cell from the mesh instead of the smoothing length, so needs the gas density.
+        if self.kernel_int == 2:
+            interp_den = den
+        else:
+            interp_den = self.gasprop.get_interp_rhoH(0, segment=fn, smooth=hh)
         # Get mass of atomic species
         if elem != "Z":
             amumass = self.lines.get_mass(elem)
@@ -650,13 +661,16 @@ class Spectra:
         #Find the mass fraction in this ion
         #Get the mass fraction in this species: elem_den is now density in ionic species in amu/cm^3 kpc/h
         #(these weird units are chosen to be correct when multiplied by the smoothing length)
-        elem_den = (den*self.rscale)*self.get_mass_frac(elem, fn, np.size(hh))
-        #At this point elem_den is the density in all ionisation states of this element.
-        species_den = None
+        mass_frac = self.get_mass_frac(elem, fn, np.size(hh))
+        elem_den = (interp_den*self.rscale)*mass_frac
+        del interp_den
+        #The density in all ionisation states of this element. This is a property
+        #of the gas, like the temperature, so it uses the gas density.
+        if get_species_den:
+            species_den = (den*self.rscale)*mass_frac/amumass
+        del mass_frac
         #Special case H1:
         if elem == 'H' and ion == 1:
-            if get_species_den:
-                species_den = elem_den/amumass
             # Neutral hydrogen mass frac
             elem_den *= self.gasprop.get_reproc_HI(0, segment=fn)
         elif ion != -1:
@@ -666,17 +680,12 @@ class Spectra:
             #The ionisation table cannot be used with no particles.
             if np.size(hh) == 0:
                 return empty
-            if get_species_den:
-                species_den = elem_den/amumass
             elem_den *= self._get_elem_den(elem, ion, den, temp)
         del den
         #Put density into number density of particles, from amu
         elem_den /= amumass
         #Do interpolation.
         if get_species_den:
-            #For ion == -1 the ionic density is the species density.
-            if species_den is None:
-                species_den = elem_den
             return (pos, vel, elem_den, temp, hh, amumass, species_den)
         return (pos, vel, elem_den, temp, hh, amumass)
 

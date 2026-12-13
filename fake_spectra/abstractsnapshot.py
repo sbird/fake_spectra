@@ -91,13 +91,24 @@ class AbstractSnapshot(object):
         return self.get_header_attr("OmegaBaryon")
 
     def get_smooth_length(self, part_type, segment):
-        """Gets the smoothing length, adjusting the kernel definition to the one we use.
+        """Gets the smoothing length: the radius at which the kernel reaches zero.
         Special for HDF5, as Arepo stores something else in the SmoothingLength array.
-        The kernel is defined so that the smoothing length is 2*h.
+        This is what all versions of Gadget store, whatever the shape of the kernel. It is H in
+        Price 2011 (arxiv 1012.1885), not h: H = 2h for the cubic spline and 3h for the quintic.
+        Our kernels are defined between 0 and 1, so it needs no conversion.
         """
-        #There is a different kernel definition, as in gadget the kernel goes from 0 to 2,
-        #whereas I put it between zero and 1.
-        return self.get_data(part_type, "SmoothingLength",segment=segment)/2
+        return self.get_data(part_type, "SmoothingLength",segment=segment)
+
+    def get_mass(self, part_type, segment):
+        """Get the particle masses in code units. Gadget does not write the masses
+        if they are all the same: they are then in the header, and this returns a scalar."""
+        try:
+            return self.get_data(part_type, "Masses", segment=segment)
+        except KeyError:
+            mass = self.get_header_attr("MassTable")[part_type]
+            if mass <= 0:
+                raise
+            return mass
 
     def get_units(self):
         """Get the base scales for the unit system."""
@@ -257,8 +268,8 @@ class HDF5Snapshot(AbstractSnapshot):
         """Figures out if the particles are from AREPO or GADGET
         and computes the smoothing length.
         Note the Volume array in HDF5 is comoving and this returns a comoving smoothing length
-        The SPH kernel definition used in Gadget (Price 2011: arxiv 1012.1885)
-        gives a normalisation so that rho_p = m_p / h^3
+        Our kernels are normalised so that a particle with smoothing length h
+        and density m / h^3 has mass m: see GasProperties.get_interp_rhoH.
         So the smoothing length for Arepo is Volume^{1/3}
 
         Note that for the top hat kernel this is a sphere with 4 pi / 3 ~ 4.2 times the volume of the cell,
@@ -268,7 +279,7 @@ class HDF5Snapshot(AbstractSnapshot):
         cell at all, and the spectra are further from those of the real mesh. Use the voronoi kernel to avoid
         the smoothing. That also uses this length, to find the cells which may intersect a sightline.
 
-        For gadget the kernel is defined so that the smoothing length is 2*h.
+        For gadget this is the radius at which the kernel reaches zero, as stored in the snapshot.
         Arguments:
             Baryon particles from a simulation
         Returns:
@@ -280,10 +291,8 @@ class HDF5Snapshot(AbstractSnapshot):
         except KeyError:
             #If we don't have a Volume array we are gadget, and
             #the SmoothingLength array is actually the smoothing length.
-            #There is a different kernel definition, as in gadget the kernel goes from 0 to 2,
-            #whereas I put it between zero and 1.
             try:
-                radius=self.get_data(part_type, "SmoothingLength",segment=segment)/2
+                radius = super().get_smooth_length(part_type, segment)
             except KeyError:
                 #Very new Arepo has Density and Masses but no volume.
                 density = self.get_data(part_type, "Density",segment=segment)
