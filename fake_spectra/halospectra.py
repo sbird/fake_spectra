@@ -44,9 +44,13 @@ class HaloSpectra(spectra.Spectra):
             #We need the box size to find the sightline positions.
             snap = absn.AbstractSnapshotFactory(num, base)
             self.box = snap.get_header_attr("BoxSize")
+            #The halo catalogue is in the same units as the snapshot
+            units = kwargs.get("units")
+            if units is None:
+                units = snap.get_units()
             del snap
             #Load halos to push lines through them
-            (_, self.sub_mass, cofm, self.sub_radii) = halocat.find_wanted_halos(num, base, min_mass/1e10)
+            (_, self.sub_mass, cofm, self.sub_radii) = halocat.find_wanted_halos(num, base, min_mass*units.SolarMass_in_g/units.UnitMass_in_g, units=units, box=self.box)
             ii = np.where(self.sub_mass < max_mass)
             self.sub_mass = self.sub_mass[ii]
             self.sub_radii = self.sub_radii[ii]
