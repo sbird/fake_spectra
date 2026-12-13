@@ -8,6 +8,7 @@ import pytest
 
 from fake_spectra import fluxstatistics as stat
 from fake_spectra import spectra
+from fake_spectra import voigtfit
 
 class _Hang(Exception):
     """Raised by the alarm handler when mean_flux does not come back. Deliberately
@@ -129,6 +130,31 @@ def testRenormalizeFlux():
     #Flux which is exactly zero
     with np.errstate(all="raise"):
         assert np.all(spec.renormalize_flux(np.zeros((2, spec.nbins)), spec.box/4) == 0)
+
+@pytest.mark.parametrize("func", ["get_mean_flux", "get_flux_pdf", "get_flux_power_1D"])
+def testTauThreshKeepsTau(func):
+    """Masking strong absorbers should not change the stored optical depths, or any later results."""
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    (spec.nbins, spec.vmax, spec.dvbin, spec.spec_res, spec.pool) = (1000, 5000., 5., 0, None)
+    vel = np.arange(spec.nbins)*spec.dvbin
+    tau = np.array([0.3*(1 + np.sin(2*np.pi*vel/(200.+10*ii))) for ii in range(4)])
+    #A DLA in one spectrum
+    hcd = voigtfit.HCDProfiles(spec.nbins, spec.dvbin)
+    tau[1] += np.roll(1e7*hcd.voigt_shape/np.max(hcd.voigt_shape), 70)
+    tau = tau.astype(np.float32)
+    assert np.max(tau) > 1e6
+    stored = np.array(tau)
+    #Like the real get_tau, this returns the stored array.
+    spec.get_tau = lambda *_: stored
+    rescales = ({},) if func == "get_mean_flux" else ({}, {"mean_flux_desired": 0.6})
+    for rescale in rescales:
+        before = getattr(spec, func)(**rescale)
+        masked = getattr(spec, func)(tau_thresh=1e6, **rescale)
+        np.testing.assert_array_equal(stored, tau)
+        #The masking did something, and it is the same the second time.
+        assert not np.allclose(np.array(masked), np.array(before))
+        np.testing.assert_array_equal(getattr(spec, func)(tau_thresh=1e6, **rescale), masked)
+        np.testing.assert_array_equal(getattr(spec, func)(**rescale), before)
 
 def testSplineFit():
     """Check that the spline fit works for noisy spectra, and is closer to the true flux than they are."""

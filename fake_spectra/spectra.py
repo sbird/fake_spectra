@@ -1316,9 +1316,9 @@ class Spectra:
         'Specifically, we mask all DLA pixels where the transmitted flux decreases by 20% or more
         and correct the transmitted flux of the remaining DLA pixels using a Voigt profile.' (2503.14741)
 
-        Mutates the input array.
+        Does not change the input array, which is usually the one stored by get_tau.
 
-        Returns: masked and rescaled tau array.
+        Returns: masked and rescaled tau array. This is the input array if there was nothing to do.
         """
 
         scale = 1.
@@ -1333,7 +1333,12 @@ class Spectra:
             #Only a sightline containing a strong absorber can be masked at all, and
             #strong absorbers are rare, so find those sightlines in one vectorised
             #pass rather than walking every sightline in python.
-            for i in np.nonzero(np.max(tau, axis=1) > tau_thresh)[0]:
+            strong = np.nonzero(np.max(tau, axis=1) > tau_thresh)[0]
+            if np.size(strong) > 0:
+                #get_tau returns its stored array, so changing it would change all later results
+                #and anything saved to a file. Only copy if there is something to change.
+                tau = np.array(tau)
+            for i in strong:
                 try:
                     tau[i], mask[i] = voigt.do_hcd_fit(tau[i], tau_thresh=tau_thresh, masktau=masktau)
                 except AssertionError:
