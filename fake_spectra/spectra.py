@@ -93,7 +93,7 @@ class Spectra:
                      set "quintic" for a Gadget-3 compiled with QUINTIC_KERNEL.
                      Note "tophat" smooths the gas over about four neighbouring cells, which suppresses small-scale
                      structure in the spectra, even after rescaling to the mean flux. "voronoi" does not, but it
-                     loads all snapshot segments at once, so needs more memory, and does not work with MPI.
+                     loads all snapshot segments at once, so needs more memory, and raises an error with more than one MPI rank.
             use_external_Hz - user provided value for H(z) [km/s/Mpc] to be used
                      when converting comoving to velocity units.
                      If not proviced, will assume flat LCDM and compute it.
@@ -579,8 +579,11 @@ class Spectra:
     def _get_n_interp_segments(self):
         """Get the number of segments to interpolate separately and add together.
         The voronoi kernel needs every cell near a sightline at once to build the mesh, so there is only one:
-        see _read_interp_data."""
+        see _read_interp_data. With MPI each rank has only some of the cells, so it cannot be used."""
         if self.kernel_int == 2:
+            if self.MPI is not None and self.size > 1:
+                raise ValueError("The voronoi kernel does not work with more than one MPI rank, as each needs every cell to build the mesh. "
+                                 "Use kernel='tophat', or run without MPI.")
             return 1
         return self.snapshot_set.get_n_segments(part_type=0)
 
