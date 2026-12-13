@@ -8,6 +8,7 @@ import pytest
 
 from fake_spectra import emission
 from fake_spectra import halospectra
+from fake_spectra import ratenetworkspectra
 from fake_spectra import spectra
 from fake_spectra import subfindhdf
 
@@ -134,3 +135,19 @@ def test_emission_spectra(base):
     #The parent class can still read it
     spec = spectra.Spectra(3, base, None, None, res=None, savefile="emit.hdf5", quiet=True)
     np.testing.assert_allclose(spec.get_col_density("H", 1), colden)
+
+def test_rate_network_hubble(base):
+    """The rate network should use the Hubble parameter from the snapshot, unless it is given another."""
+    for nn in range(2):
+        with h5py.File(base + "/snapdir_003/snap_003.%d.hdf5" % nn, 'r+') as ff:
+            ff["Header"].attrs["HubbleParam"] = 0.6
+    args = (3, base, np.array([[500., 300., 400.]]), np.array([1]))
+    kwargs = {"res": 5., "reload_file": True, "quiet": True}
+    default = spectra.Spectra(*args, **kwargs)
+    rates = ratenetworkspectra.RateNetworkSpectra(*args, **kwargs)
+    assert rates.gasprop.hubble == rates.hubble == 0.6
+    np.testing.assert_allclose(rates.gasprop.get_code_rhoH(0, 0), default.gasprop.get_code_rhoH(0, 0))
+    #Total hydrogen does not depend on the neutral fraction.
+    np.testing.assert_allclose(rates.get_col_density("H", -1), default.get_col_density("H", -1))
+    changed = ratenetworkspectra.RateNetworkSpectra(*args, hubble=0.71, **kwargs)
+    assert changed.gasprop.hubble == 0.71

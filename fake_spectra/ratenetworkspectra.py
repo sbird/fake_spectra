@@ -172,15 +172,19 @@ class RateNetworkGas(gas_properties.GasProperties):
         return ienergy
 
 class RateNetworkSpectra(spectra.Spectra):
-    """Generate spectra with a neutral fraction from a rate network"""
+    """Generate spectra with a neutral fraction from a rate network.
+    hubble: Hubble parameter used to find the gas density. The default, None, uses the value from the snapshot."""
     def __init__(self, *args, photo_factor = 1, sf_neutral=True,
             selfshield=True, temp_factor = 1, gamma_factor = 1,
-            hubble = 0.71, fbar = 0.17,
+            hubble = None, fbar = 0.17,
             treecool_file = "data/TREECOOL_ep_2018p", **kwargs):
         kwargs["gasprop"]=RateNetworkGas
         kwargs["sf_neutral"] = sf_neutral
         kwargs["gasprop_args"] = {"photo_factor" : photo_factor,
             "selfshield" : selfshield, "temp_factor" : temp_factor,
-            "gamma_factor" : gamma_factor, "hubble" : hubble,
+            "gamma_factor" : gamma_factor,
             "fbar" : fbar, "treecool_file" : treecool_file}
+        #These override the values Spectra reads from the snapshot, so only pass hubble if it was set.
+        if hubble is not None:
+            kwargs["gasprop_args"]["hubble"] = hubble
         super().__init__(*args, **kwargs)
