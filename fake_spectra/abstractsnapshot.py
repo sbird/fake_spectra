@@ -171,29 +171,27 @@ class HDF5Snapshot(AbstractSnapshot):
     def __init__(self, num, base, comm):
         #MPI communicator
         self.comm = comm
-        self._files = sorted(self._get_all_files(num, base))
+        all_files = self._get_all_files(num, base)
+        self._files = self._get_rank_files(all_files)
         self._files.reverse()
-        self._f_handle = h5py.File(self._files[0], 'r')
-        self._handle_num = 0
+        #If there are more ranks than files, this rank has no particles.
+        #It still needs to read the header, which is the same in every file.
+        if len(self._files) > 0:
+            self._f_handle = h5py.File(self._files[0], 'r')
+            self._handle_num = 0
+        else:
+            self._f_handle = h5py.File(all_files[0], 'r')
+            self._handle_num = None
         AbstractSnapshot.__init__(self)
 
     def _get_all_files(self, num, base):
-        """Get a file descriptor from a simulation directory,
-        snapshot number and optionally file number.
+        """Get a sorted list of all the files in a snapshot.
         Input:
             num - snapshot number
-            base - simulation directory
-            file_num - file number in the snapshot"""
+            base - simulation directory, or the directory containing the snapshot files."""
         fname = base
         snap=str(num).rjust(3,'0')
-
-        if self.comm is not None:
-            rank = self.comm.Get_rank()
-            size = self.comm.Get_size()
-            new_fname = base
-        else :
-            new_fname = os.path.join(base, "snapdir_"+snap)
-
+        new_fname = os.path.join(base, "snapdir_"+snap)
         #Check for snapshot directory
         if os.path.exists(new_fname):
             fname = new_fname
@@ -201,23 +199,17 @@ class HDF5Snapshot(AbstractSnapshot):
         fnames = glob.glob(os.path.join(fname, "snap_"+snap+"*hdf5"))
         if len(fnames) == 0:
             fnames = glob.glob(os.path.join(fname, "snapshot_"+snap+"*hdf5"))
+        fnames = [fff for fff in sorted(fnames) if h5py.is_hdf5(fff)]
         if len(fnames) == 0:
             raise IOError("No files found")
-        fnames.sort()
+        return fnames
 
+    def _get_rank_files(self, fnames):
+        """Get the files which this rank should read. Each file is read by one rank,
+        and the number for each rank differs by at most one. It is zero for some if there are more ranks than files."""
         if self.comm is None:
-            return [fff for fff in fnames if h5py.is_hdf5(fff) ]
-
-        else:
-            num_files = len(fnames)
-            files_per_rank = int(num_files/size)
-            # a list if file names for each rank
-            fnames_rank = fnames[rank*files_per_rank : (rank+1)*files_per_rank]
-            #some ranks get 1 more snapshot file
-            remained = int(num_files - (files_per_rank*size))
-            if rank in range(1,remained+1):
-                fnames_rank.append(fnames[files_per_rank*size + rank-1 ])
-            return [fff for fff in fnames_rank if h5py.is_hdf5(fff) ]
+            return list(fnames)
+        return fnames[self.comm.Get_rank()::self.comm.Get_size()]
 
     def get_data(self, part_type, blockname, segment):
         """Get the data for a particular particle type.
@@ -253,6 +245,7 @@ class HDF5Snapshot(AbstractSnapshot):
         """Return the number of segments. Number of files on HDF5,
            but may be whatever in convenient for bigfile. part_type
            is not used here, it is gotten just for compatibility.
+           With MPI this is the number for this rank, which may be zero.
         """
         return len(self._files)
 

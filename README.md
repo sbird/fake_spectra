@@ -123,7 +123,7 @@ from fake_spectra.griddedspectra import GriddedSpectra
 # Only if you want the MPI feature; otherwise, MPI is None by default
 from mpi4py import MPI
 
-gs = GriddedSpectra(5, "MySim", nspec=60, MPI=MPI, thresh=0.0)
+gs = GriddedSpectra(5, "MySim", nspec=60, MPI=MPI)
 gs.get_tau("H",1,1025)
 ...
 

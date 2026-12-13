@@ -593,7 +593,7 @@ class Spectra:
         #Accumulate the segments and join them once at the end: appending to an array
         #inside the loop recopies everything read so far for each new segment.
         segments = []
-        for nseg in range(self.snapshot_set.get_n_segments(part_type=0)):
+        for nseg in range(max(1, self.snapshot_set.get_n_segments(part_type=0))):
             data = self._read_particle_data(nseg, elem, ion, get_tau, get_species_den=get_species_den)
             #Segments with no particles near a sightline are simply not collected.
             if data[5] is not False:
@@ -646,6 +646,9 @@ class Spectra:
         for SPH this is less than the density of the gas."""
         #Sentinel returned when there is nothing near a sightline.
         empty = (False, False, False, False, False, False) + ((False,) if get_species_den else ())
+        #With MPI and more ranks than snapshot files, some ranks have no segments
+        if fn >= self.snapshot_set.get_n_segments(part_type=0):
+            return empty
         #These two are needed in full to find the particles near a sightline,
         #but the search does not need them in single precision, so convert
         #after indexing like everything else and never hold both copies.
