@@ -130,6 +130,20 @@ def testRenormalizeFlux():
     with np.errstate(all="raise"):
         assert np.all(spec.renormalize_flux(np.zeros((2, spec.nbins)), spec.box/4) == 0)
 
+def testSplineFit():
+    """Check that the spline fit works for noisy spectra, and is closer to the true flux than they are."""
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    #Pixel widths such that the smallest segment allowed is two or more pixels.
+    for (nbins, vmax) in ((400, 2000.), (401, 2000.), (500, 2000.), (333, 1000.), (250, 2000.)):
+        (spec.nbins, spec.vmax) = (nbins, vmax)
+        vel = np.linspace(0, vmax, nbins)
+        true = np.exp(-0.3*(1 + np.sin(2*np.pi*vel/250.)))
+        rng = np.random.default_rng(nbins)
+        noisy = true + rng.normal(0, 0.05, (40, nbins))
+        fit = spec.spline_fit(noisy)
+        assert np.shape(fit) == np.shape(noisy)
+        assert np.std(fit - true) < 0.75*np.std(noisy - true)
+
 def testCurvatureNoise():
     """Check that get_curvature finishes when there are saturated sections in noisy spectra."""
     spec = _trough_spectra()

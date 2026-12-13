@@ -1472,8 +1472,10 @@ class Spectra:
                     new_segs = np.array([seg_vel.max()-vel[next_inds[2*i]], vel[next_inds[2*i]]-seg_vel.min()])
                     # if chisq changes more than chi_min AND new segments > vel_seg_min
                     if (chisq-next_chisq) > chi_min and new_segs[0] >= vel_seg_min and new_segs[1] >= vel_seg_min:
-                        # add a breakpoint ~halfway in the segment (nearest index)
-                        new_bp = np.append(new_bp, int(np.round(all_inds[i]/2 + all_inds[i+1]/2)))
+                        # add the breakpoint ~halfway in the segment which we just tested. Do not compute it again:
+                        # rounding it differently can make a segment smaller than vel_seg_min. At the end of the
+                        # spectrum the next breakpoint is then on the last pixel, which the spline does not allow.
+                        new_bp = np.append(new_bp, next_inds[2*i])
 
                 # number of segments that were improved with additional breakpoints
                 n_unconverged = new_bp.size
