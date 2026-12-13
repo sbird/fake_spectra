@@ -48,7 +48,9 @@ def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
     """Scale the optical depths by a constant value until we get the observed mean flux.
     ie, we want F_obs = bar{F} = < e^-tau >
     Solves iteratively using Newton-Raphson.
-    This is safe because the exponential function is so well-behaved.
+    This is safe because the exponential function is so well-behaved, as long as there is a solution.
+    There may not be one if some optical depths are negative, or if so many are zero
+    that the mean flux is always larger than desired. If so this raises a ValueError.
     Arguments:
         tau - optical depths to scale
         mean_flux_desired - mean flux desired
@@ -72,7 +74,9 @@ def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
     if len(blocks) == 1:
         pool = None
     newscale = 1.
-    while True:
+    #Most iterations to allow when finding the mean flux. Optical depths with a
+    #very large range can need a few tens, so reaching this means there is no solution.
+    for _ in range(1000):
         scale = newscale
         if pool is None:
             sums = [_mean_flux_sums(bb, scale) for bb in blocks]
@@ -80,8 +84,16 @@ def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
             sums = list(pool.map(_mean_flux_sums, blocks, [scale]*len(blocks)))
         flux = math.fsum([ss[0] for ss in sums])
         tau_flux = math.fsum([ss[1] for ss in sums])
-        #Newton-Raphson
-        newscale = scale + (flux - mean_flux_desired * nbins)/tau_flux
+        excess = flux - mean_flux_desired * nbins
+        if tau_flux != 0:
+            #Newton-Raphson
+            newscale = scale + excess/tau_flux
+        elif excess < 0:
+            #Everything is absorbed, so the scale is much too large. Start again from a small one.
+            newscale = 0
+        else:
+            #Changing the scale does nothing
+            break
         #We don't want the absorption to change sign and become emission;
         #0 is too far.
         if newscale <= 0:
@@ -90,7 +102,12 @@ def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
         #if there is a NaN in the data, the condition will be true and we will exit.
         if not abs(newscale - scale) > tol * newscale:
             assert not np.isnan(newscale)
+            #We may have stopped at the smallest scale allowed, or at infinity,
+            #instead of at the solution.
+            if abs(excess) > 10 * tol * nbins:
+                break
             return newscale
+    raise ValueError("No scaling of the optical depths gives a mean flux of %g (smallest optical depth: %g)" % (mean_flux_desired, np.min(tau)))
 
 def _batch_pdf(tau_batch, scale, bins):
     """Histogram counts of the flux for one batch of optical depths. The

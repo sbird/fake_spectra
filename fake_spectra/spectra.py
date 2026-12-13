@@ -1497,6 +1497,7 @@ class Spectra:
 
         Return: array of renormalized flux, arranged by section
         (i.e. the first section for all sight lines, then the 2nd section . . .)
+        Sections where the flux is never positive are set to zero.
         """
 
         # velocity step size (resolution, km/sec)
@@ -1523,7 +1524,14 @@ class Spectra:
                 # store the ith section flux into the flux_sections array
                 flux_sections[fs_ind] = flux[j, i*n_inds:(i+1)*n_inds+1]
                 # and divide by the maximum in the section
-                flux_sections[fs_ind] = flux_sections[fs_ind]/flux_sections[fs_ind].max()
+                max_flux = flux_sections[fs_ind].max()
+                if max_flux > 0:
+                    flux_sections[fs_ind] = flux_sections[fs_ind]/max_flux
+                else:
+                    # Noise can make the flux negative everywhere in a saturated section.
+                    # Dividing by a negative maximum would turn the most negative flux into the
+                    # brightest, with a negative optical depth. There is no flux to measure, so use zero.
+                    flux_sections[fs_ind] = 0
                 fs_ind = fs_ind + 1
 
         return flux_sections
@@ -1533,7 +1541,8 @@ class Spectra:
         """
         Compute mean absolute curvatures for a set of flux spectra.
 
-        Returns: the mean absolute curvature for each spectra passed.
+        Returns: the mean absolute curvature for each spectra passed, leaving out
+        those where it cannot be measured because too few pixels have 0.1 < flux < 0.9.
         """
 
         # velocities, needed for more accurate derivatives
@@ -1572,7 +1581,8 @@ class Spectra:
         seg_res = segment size limit (km/sec) i.e. resolution minimum for spline fitting
         ini_break = initial breakpoint spacing (km/sec) for spline fitting
 
-        Returns: mean absolute curvature for each section of each sight line.
+        Returns: mean absolute curvature for each section of each sight line. Sections where it
+        cannot be measured, such as saturated ones, are left out.
         """
 
         # check for noise in spectra, get spline fits accordingly
