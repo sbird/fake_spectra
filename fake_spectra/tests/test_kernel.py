@@ -8,6 +8,8 @@ import pytest
 
 from fake_spectra import abstractsnapshot as absn
 from fake_spectra import spectra
+from fake_spectra.near_lines import near_lines
+from fake_spectra._spectra_priv import _Particle_Interpolate
 
 BOX = 1000.
 NSIDE = 12
@@ -179,3 +181,61 @@ def test_arepo(tmp_path, volume):
     for nn in range(2):
         smooth = spec.snapshot_set.get_smooth_length(0, nn)
         np.testing.assert_allclose(spec.gasprop.get_interp_rhoH(0, nn, smooth), spec.gasprop.get_code_rhoH(0, nn), rtol=1e-6)
+
+def tophat_column(pos, smooth, cofm, axis):
+    """Total column density along sightlines from spheres with unit density, comparing every particle to every line."""
+    result = np.empty(len(cofm))
+    for ii, (line, ax) in enumerate(zip(cofm, axis)):
+        offset = np.delete(pos - line, ax-1, axis=1)
+        offset -= BOX*np.round(offset/BOX)
+        chord2 = smooth**2 - np.sum(offset**2, axis=1)
+        result[ii] = np.sum(3./(2*np.pi)*np.sqrt(chord2[chord2 > 0]))
+    return result
+
+def interp_column(pos, smooth, cofm, axis):
+    """Total column density along sightlines from the code"""
+    ind = near_lines(BOX, pos, smooth, axis, cofm)
+    (pos, smooth) = (pos[ind], smooth[ind])
+    ones = np.ones(len(ind))
+    colden = _Particle_Interpolate(0, 10, 0, BOX, 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, np.zeros_like(pos), ones, ones, smooth, axis, cofm)
+    return np.sum(colden, axis=1)
+
+#The number of other sightlines sets the number of cells in the mesh: if there is only one it finds every line.
+@pytest.mark.parametrize("nother", [0, 2000])
+@pytest.mark.parametrize("maxsmooth", [0.1*BOX, 0.49*BOX])
+def test_periodic_sightlines(nother, maxsmooth):
+    """Check that we find every particle near sightlines on the boundary of the box, or outside it."""
+    rng = np.random.default_rng(8)
+    pos = rng.uniform(0, BOX, (3000, 3))
+    #Some particles on the faces and edges of the box
+    below = np.nextafter(BOX, 0)
+    for (nn, edge) in enumerate((0, BOX, below)):
+        pos[100*nn:100*nn+60, nn] = edge
+        pos[100*nn+40:100*nn+100, (nn+1) % 3] = edge
+    smooth = rng.uniform(0.3, 1, 3000)*maxsmooth
+    #Positions on the boundary, within rounding of it, inside the box, and outside by more than a smoothing length or a box.
+    #The last is so small that adding BOX to it gives BOX.
+    places = np.array([0, BOX, below, np.nextafter(BOX, 2*BOX), 1e-9, -1e-9, 0.3*BOX, 1.3*BOX, -0.7*BOX, 2*BOX, -BOX, 3.6*BOX, -2.4*BOX, -1e-17])
+    lines = np.array([[0.2*BOX, yy, zz] for yy in places for zz in places])
+    for axis in (1, 2, 3):
+        cofm = np.concatenate([np.roll(lines, axis-1, axis=1), rng.uniform(0, BOX, (nother, 3))])
+        axes = np.full(len(cofm), axis, dtype=np.int32)
+        original = np.array(cofm)
+        colden = interp_column(pos, smooth, cofm, axes)
+        np.testing.assert_allclose(colden[:len(lines)], tophat_column(pos, smooth, cofm[:len(lines)], axes), rtol=1e-9)
+        np.testing.assert_array_equal(cofm, original)
+
+def test_sightlines_outside_box(tmp_path):
+    """Moving sightlines by the size of the box should not change the spectra, for any kernel"""
+    data = make_particles(cubic, 33)
+    write_hdf5(tmp_path, data)
+    cofm = np.random.default_rng(5).uniform(0, BOX, (400, 3))
+    axis = np.arange(400) % 3 + 1
+    shift = BOX*np.random.default_rng(6).integers(-2, 3, (400, 3))
+    for kernel in ("sph", "voronoi"):
+        specs = [spectra.Spectra(3, str(tmp_path), cc, axis, res=None, nbins=NBINS, reload_file=True, quiet=True, kernel=kernel)
+                 for cc in (cofm, cofm+shift)]
+        for func in (lambda ss: ss.get_col_density("H", 1), lambda ss: ss.get_tau("H", 1, 1215)):
+            (inside, outside) = [func(ss) for ss in specs]
+            assert np.min(np.sum(inside, axis=1)) > 0
+            np.testing.assert_allclose(outside, inside, rtol=1e-5, atol=1e-5*np.mean(inside))

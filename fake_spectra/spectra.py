@@ -58,6 +58,7 @@ class Spectra:
             num - Snapshot number
             base - Name of base directory for snapshot
             cofm - table of los positions, as [n, 3] shape array. Can be None if reloading from a savefile.
+                   The box is periodic, so positions outside it are the same as those one box length away.
             axis - axis along which to put the sightline. Can be None if reloading from a savefile.
         Optional arguments:
             res - Pixel width of the spectrum in km/s
