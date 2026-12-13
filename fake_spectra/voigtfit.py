@@ -7,11 +7,14 @@ Algorithm suggested by Boris Leistedt, closely based on that in AUTOVP by Ben Op
 import math
 import time
 import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import numpy as np
 from scipy import optimize
 import scipy.special
 
 from . import line_data
+from . import spec_utils
 
 class HCDProfiles(object):
     """Class to fit a spectrum input (without noise) with a series of Voigt profiles.
@@ -302,7 +305,11 @@ class Profiles(object):
         from the larger ones. Default value is 10^-4 because we cut off the tails of the Gaussian at 10^-5.
         signif - We will do a global re-fit of all the peaks at the end. If adding the extra peak
         improves the fit by less than this value, the remaining peaks are considered not significant.
+        If there is no absorption there are no peaks, and the fit has no components.
         """
+        #This would otherwise look like a spectrum with no absorption
+        if np.any(np.isnan(self.tau)):
+            raise ValueError("Cannot fit a spectrum containing nan")
         fitted_tau = np.array(self.tau)
         #We do not care about very small peaks; this includes both peaks which are small in absolute value
         #and peaks which are small in a relative sense.
@@ -317,6 +324,9 @@ class Profiles(object):
             self.amplitudes.append(amplitude)
             self.stddev.append(stddev)
             mask = np.where(self.profile_multiple(self.stddev, self.means, self.amplitudes) < sattau)
+        if len(self.stddev) == 0:
+            (self.stddev_new, self.means_new, self.amplitudes_new) = (np.zeros(0), np.zeros(0), np.zeros(0))
+            return
         #Do a global re-fit of all peaks
         inputs = np.hstack([self.stddev[:2], self.means[:2], self.amplitudes[:2]])
         # tolerance for global re-fit should be larger than for single profiles -- set to 25% of largest peak
@@ -399,6 +409,8 @@ class Profiles(object):
 
     def profile_multiple(self, stddevs, means, amplitudes):
         """Function to generate a profile consisting of multiple peaks, so we can re-fit one last time."""
+        if np.size(stddevs) == 0:
+            return np.zeros(np.size(self.wavelengths))
         gauss = np.sum([self.profile(stddev, mean, amplitude) for (stddev, mean, amplitude) in zip(stddevs, means, amplitudes)], axis=0)
         return gauss
 
@@ -489,6 +501,8 @@ class Profiles(object):
         merges the closest systems until the closest systems are more than close km/s apart.
         Only the column density and positions are defined for the merged systems; b parameter doesn't make sense."""
         pos = self.get_positions()
+        if np.size(pos) == 0:
+            return self.get_column_densities(), pos
         sorter = np.argsort(pos)
         colden = self.get_column_densities()[sorter]
         self.stddev_new = self.stddev_new[sorter]
@@ -542,7 +556,7 @@ class _SingleProfileHelper(object):
         n_this, _ = prof.get_systems(self.close)
         ftime = time.time()
         if self.verbose:
-            print("Fit: systems=", np.size(n_this), np.size(prof.get_b_params()), "N=", np.max(n_this))
+            print("Fit: systems=", np.size(n_this), np.size(prof.get_b_params()), "N=", np.max(n_this, initial=0))
             print("Fit took: ", ftime-stime, " s")
         return n_this, prof.get_b_params()
 
@@ -551,13 +565,27 @@ def get_voigt_fit_params(taus, dvbin, elem="H", ion=1, line=1215, verbose=False,
     return get_voigt_systems(taus, dvbin, elem, ion, line, verbose, close, b_param=True)
 
 def get_voigt_systems(taus, dvbin, elem="H", ion=1, line=1215, verbose=False, close=0., b_param=False):
-    """Helper function to get the Voigt parameters, N_HI and (optionally) b in a single call."""
+    """Helper function to get the Voigt parameters, N_HI and (optionally) b in a single call.
+    Spectra with no absorption add nothing to the results.
+    This uses multiple processes, so scripts which call it need an if __name__ == "__main__" guard: see the README."""
     start = time.time()
     #Set up multiprocessing pool: lambdas are not picklable, so not using them.
     #functools.partial not picklable on python 2.
     helper = _SingleProfileHelper(dvbin, elem, ion, line, verbose, close)
-    pool = multiprocessing.Pool(None)
-    results, b_results = zip(*pool.map(helper, taus))
+    #Send a few spectra at once to each process
+    chunksize = max(1, len(taus)//(4*spec_utils.cpu_count()))
+    context = multiprocessing.get_context()
+    #The default on linux since python 3.14. If the script has no __main__ guard this runs it once, and then forks.
+    #If the script used OpenMP, eg, to make spectra, the new processes hang. With spawn we get an error instead.
+    if context.get_start_method() == "forkserver":
+        context = multiprocessing.get_context("spawn")
+    #If the processes cannot start this raises an error, while multiprocessing.Pool tries again forever.
+    try:
+        with ProcessPoolExecutor(max_workers=spec_utils.cpu_count(), mp_context=context) as pool:
+            results, b_results = zip(*pool.map(helper, taus, chunksize=chunksize))
+    except BrokenProcessPool as err:
+        raise RuntimeError("The processes used for Voigt fitting stopped. Each of them may run your script again when it starts, "
+                           "so anything which does work should be inside an if __name__ == \"__main__\": block.") from err
     n_vals = np.concatenate(results)
     end = time.time()
     print("Total fit took: ", end-start, " s")
@@ -582,6 +610,8 @@ def get_b_param_dist(taus, dvbin, elem="H", ion=1, line=1215):
     following Rudie 2012 and Schaye 1999."""
     n_vals, b_params = get_voigt_systems(taus, dvbin, elem=elem, ion=ion, line=line, verbose=False, close=-1., b_param=True)
     used = np.where((b_params > 8)*(b_params < 100)*(n_vals < 10**(14.5))*(n_vals > 10**(12.5)))
+    if np.size(used) == 0:
+        raise ValueError("No absorbers with column densities and b parameters in the range used for the fit")
     sort = np.argsort(np.log10(n_vals[used]))
     ln_vals = np.log10(n_vals[used])[sort]
     lb_params = np.log10(b_params[used])[sort]
@@ -593,6 +623,9 @@ def get_b_param_dist(taus, dvbin, elem="H", ion=1, line=1215):
 
     for i in range(8):
         bin_edges = np.where((ln_vals >= 12.5+i*0.25)*(ln_vals < 12.5+(i+1)*0.25))
+        #No absorbers in this bin
+        if np.size(bin_edges) == 0:
+            continue
         # current bin
         bin_range = ((ln_vals >= 12.5+i*0.25)*(ln_vals < 12.5+(i+1)*0.25)*(10**lb_params < 40))
         n_removed = 1

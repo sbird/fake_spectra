@@ -76,7 +76,11 @@ def eq_width_hist(self, elem, ion, line, dv=0.05, eq_cut = 0.02):
 
 """
 
+import multiprocessing
 import os
+import signal
+import subprocess
+import sys
 import threading
 import h5py
 import numpy as np
@@ -153,6 +157,69 @@ def test_voigtfit():
         (ll, tfit) = prof.get_fitted_profile()
         #Check the fit is reasonable
         assert np.sum((tfit - tau)**2/(tau+0.5)**2)/np.size(tfit) < 0.05
+
+def test_voigtfit_empty():
+    """Check that spectra with no absorption have no components, and do not affect the fits to the others."""
+    fn = os.path.join(os.path.dirname(__file__), "example_civ_tau.npz")
+    taus = np.load(fn)["arr_0"][:3]
+    (dvbin, nbins) = (5.0103430332365999, np.shape(taus)[1])
+    #No absorption at all, or too little to fit
+    for tau in (np.zeros(nbins), np.full(nbins, 1e-6)):
+        prof = voigtfit.Profiles(tau, dvbin, elem="C", ion=4, line=1548)
+        prof.do_fit()
+        np.testing.assert_array_equal(prof.get_fitted_profile()[1], np.zeros(nbins))
+        for params in (prof.get_b_params(), prof.get_positions(), prof.get_column_densities(), *prof.get_systems(50.)):
+            assert np.shape(params) == (0,)
+    with pytest.raises(ValueError, match="nan"):
+        voigtfit.Profiles(np.full(nbins, np.nan), dvbin, elem="C", ion=4, line=1548).do_fit()
+    with_empty = np.array([np.zeros(nbins), taus[0], np.zeros(nbins), taus[1], taus[2], np.zeros(nbins)])
+    for verbose in (True, False):
+        expected = voigtfit.get_voigt_fit_params(taus, dvbin, elem="C", ion=4, line=1548)
+        result = voigtfit.get_voigt_fit_params(with_empty, dvbin, elem="C", ion=4, line=1548, verbose=verbose)
+        assert np.size(expected[0]) > 0
+        np.testing.assert_array_equal(result[0], expected[0])
+        np.testing.assert_array_equal(result[1], expected[1])
+    #Nothing in any of them
+    (colden, bpar) = voigtfit.get_voigt_fit_params(np.zeros((4, nbins)), dvbin, elem="C", ion=4, line=1548)
+    assert np.size(colden) == 0 and np.size(bpar) == 0
+
+@pytest.mark.parametrize("guard", [True, False])
+@pytest.mark.parametrize("method", ["spawn", "forkserver"])
+def test_voigtfit_script(tmp_path, guard, method):
+    """Check that fits work from a script with an if __name__ == "__main__" guard,
+    and that one without it gets a helpful error instead of running forever."""
+    if method not in multiprocessing.get_all_start_methods():
+        pytest.skip("No " + method + " on this platform")
+    script = tmp_path / "script.py"
+    #Set the method used to start processes, as the default depends on the platform and python version.
+    script.write_text("""import sys
+sys.path.insert(0, %r)
+import multiprocessing
+import numpy as np
+from fake_spectra import voigtfit
+from fake_spectra._spectra_priv import _Particle_Interpolate
+if %s:
+    #Use OpenMP first, as when making spectra.
+    (pos, ones) = (np.random.random((1000, 3)), np.ones(1000))
+    _Particle_Interpolate(0, 10, 0, 1., 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, pos, ones, ones, 0.1*ones, np.ones(100, dtype=np.int32), np.random.random((100, 3)))
+    multiprocessing.set_start_method("%s", force=True)
+    taus = np.load(%r)["arr_0"][:2]
+    print("found", np.size(voigtfit.get_voigt_systems(taus, 5.01, elem="C", ion=4, line=1548)))
+""" % (os.path.dirname(os.path.dirname(os.path.abspath(voigtfit.__file__))), "__name__ == '__main__'" if guard else "True", method,
+       os.path.abspath(os.path.join(os.path.dirname(__file__), "example_civ_tau.npz"))))
+    #In a new session so that if it hangs we can stop the worker processes too.
+    with subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as proc:
+        try:
+            (out, err) = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    if guard:
+        assert proc.returncode == 0, err
+        assert out.count("found") == 1
+    else:
+        assert proc.returncode != 0
+        assert "should be inside an if __name__" in err
 
 def test_hcd_isolated():
     """Check that a single isolated HCD is fitted out and its core masked."""

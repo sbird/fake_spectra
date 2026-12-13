@@ -155,6 +155,20 @@ ps = PlottingSpectra(num=5,base="MySim", label="My label",savefile="mysavefile.h
 ps.plot_cddf("H",1)
 ```
 
+Voigt profile fits (`column_density_from_voigt` and `get_b_param_dist`) use several processes.
+Depending on the platform and python version, each of these may run your script again when it starts.
+Scripts which use them must put everything which does work inside an `if __name__ == "__main__":` block:
+```
+from fake_spectra.plot_spectra import PlottingSpectra
+
+def main():
+    ps = PlottingSpectra(num=5,base="MySim", savefile="mysavefile.hdf5")
+    ps.column_density_from_voigt("H",1)
+
+if __name__ == "__main__":
+    main()
+```
+
 You can also compute the temperature-density relation and mean IGM temperature with the tempdens module:
 
 ```
