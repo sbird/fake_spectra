@@ -296,3 +296,35 @@ def testFluxPowerRescaled():
         #Rescaling changed the answer
         _, unscaled = stat.flux_power(taus, vmax=1., spec_res=0)
         assert not np.allclose(power, unscaled)
+
+def _linear_flux(nt, npix, beta, rng):
+    """Optical depths on a grid of sightlines, where the power spectrum of the flux is proportional to (1 + beta mu^2)^2."""
+    kk = np.meshgrid(np.fft.fftfreq(nt, 1/nt), np.fft.fftfreq(nt, 1/nt), np.fft.rfftfreq(npix, 1/npix), indexing='ij')
+    k2 = kk[0]**2 + kk[1]**2 + kk[2]**2
+    k2[0, 0, 0] = 1
+    #Leave out small scales, which the grid cannot resolve.
+    modes = np.fft.rfftn(rng.normal(size=(nt, nt, npix)))*(1 + beta*kk[2]**2/k2)*(k2 < (nt/3)**2)
+    modes[0, 0, 0] = 0
+    delta = np.fft.irfftn(modes, s=(nt, nt, npix), axes=(0, 1, 2))
+    return -np.log(0.7*(1 + 0.05*delta/np.std(delta))).reshape(nt*nt, npix)
+
+#Check both with and without interpolation onto a cube
+@pytest.mark.parametrize("npix", [32, 64])
+def testFluxPower3D(npix):
+    """Check that the angle to the line of sight is right in the 3D flux power spectrum,
+    for grids of sightlines along each of the three axes."""
+    pytest.importorskip("nbodykit")
+    (nt, beta, box) = (32, 1.5, 100.)
+    rng = np.random.default_rng(1)
+    tau = np.concatenate([_linear_flux(nt, npix, beta, rng) for _ in range(3)])
+    #The default communicator should work
+    (kk, mu, power) = stat.flux_power_3d(None, tau, box, Nmu=10)
+    #The bins are from -1 to 1, but only those with mu > 0 are used: the others are nan.
+    (kk, mu, power) = (kk[:, 5:], mu[:, 5:], np.real(power[:, 5:]))
+    #Scales with many modes which are well resolved
+    ind = np.where((kk[:, 2] > 2*np.pi/box*5) & (kk[:, 2] < 2*np.pi/box*10))[0]
+    assert np.size(ind) > 3
+    (mu, power) = (np.mean(mu[ind], axis=0), np.mean(power[ind], axis=0))
+    assert np.all(np.isfinite(mu)) and np.all(np.isfinite(power))
+    expected = (1 + beta*mu**2)**2
+    np.testing.assert_allclose(power/np.mean(power), expected/np.mean(expected), rtol=0.15)

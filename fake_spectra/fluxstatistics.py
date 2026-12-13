@@ -3,6 +3,7 @@
 the power spectrum, the pdf and to normalise to a mean tau.
 Useful for lyman alpha forest work."""
 
+import contextlib
 import math
 import numpy as np
 import scipy.fft
@@ -265,7 +266,8 @@ def flux_power_3d(comm_nbodykit, tau, boxsize, mean_flux_desired=None, dk=None, 
             flux_power - flux power spectrum in `boxsize` units
             Note: The first row corresponds to k=0, so you can remove it later
     """
-    with CurrentMPIComm.enter(comm_nbodykit):
+    #If None, use the default nbodykit communicator.
+    with CurrentMPIComm.enter(comm_nbodykit) if comm_nbodykit is not None else contextlib.nullcontext():
         scale = 1.
         if mean_flux_desired is not None:
             scale = mean_flux(tau, mean_flux_desired)
@@ -295,8 +297,9 @@ def flux_power_3d(comm_nbodykit, tau, boxsize, mean_flux_desired=None, dk=None, 
                 mesh = cat.to_mesh(Nmesh=[nt, nt, nt], value='df', BoxSize=boxsize, resampler='tsc', compensated=True, interlaced=True)
 
             print(f'Calculating the 3D power spectrum for axis {i} | {datetime.now()}', flush=True)
-            los = [0, 0, 0]
-            los[i] = 1
+            #The line of sight is always the last axis of the mesh, whichever
+            #direction these sightlines have in the simulation.
+            los = [0, 0, 1]
             power = _3d_powerspectrum(mesh, boxsize=boxsize, los=los, dk=dk, Nmu=Nmu)
             #The units of the P(k,mu) is same as the `boxsize` argument
             if i==0:
