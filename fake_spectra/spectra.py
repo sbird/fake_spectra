@@ -1311,7 +1311,7 @@ class Spectra:
         frac *= np.size(col_den)/(np.size(col_den)+1.*self.discarded)
         return frac/(self.units.absorption_distance(self.box, self.red))
 
-    def line_density_eq_w(self, thresh=0.4, elem="H", ion=1, line=1216):
+    def line_density_eq_w(self, thresh=0.4, elem="H", ion=1, line=1215):
         """Compute the line density with an equivalent width threshold.
         This is the total no. of sightlines above the threshold divided by the total number of sightlines,
         multiplied by d L / dX. This is dN/dX = l(z)

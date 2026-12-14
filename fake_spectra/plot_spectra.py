@@ -97,13 +97,12 @@ class PlottingSpectra(spectra.Spectra):
         #Get peculiar velocity along sightline
         ax = self.axis[num]-1
         vel = self.get_velocity(elem, ion)[num, :, ax]
-        #Adjust the axis offset.
-        vel -= vel[imax]-voff
-        #Convert pixel coordinates to offsets from peak
+        #Adjust the axis offset. This makes a copy, so that the stored velocity does not change.
+        vel = vel - vel[imax] + voff
+        #Convert pixel coordinates to offsets from peak in km/s, going the shortest way around the box.
         ind = np.ravel(ind)
-        coord = (ind - imax)*self.dvbin
-        coord[np.where(coord > self.nbins/2)] = coord - self.nbins
-        coord[np.where(coord < -self.nbins/2)] = coord + self.nbins
+        half = self.nbins//2
+        coord = ((ind - imax + half) % self.nbins - half)*self.dvbin
         for (cc, ii) in zip(coord, ind):
             x = np.linspace(cc/xscale,cc+vel[ii], npix)
             y = np.linspace(0,1,npix)
