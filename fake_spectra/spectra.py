@@ -102,6 +102,7 @@ class Spectra:
                      read from disc, so a large file can be used without the memory to hold
                      all of it. Everything per-sightline (cofm, axis, NumLos, and the lazily
                      loaded optical depths and column densities) refers to the subset.
+                     To save the subset, first change self.savefile: save_file will not replace the full file.
     """
     def __init__(self, num, base, cofm, axis, MPI=None, nbins=None, res=None, cdir=None, savefile="spectra.hdf5",
                  savedir=None, reload_file=False, spec_res = 0,load_halo=False, units=None, sf_neutral=True, turn_off_selfshield=False,
@@ -296,7 +297,12 @@ class Spectra:
         Saves spectra to a file, because they are slow to generate.
         File is by default to be $snap_dir/snapdir_$snapnum/spectra.hdf5.
         Rank = 0 saves the full spectra.
+        If we loaded only some of the sightlines in a file, we cannot save to that file, as the others would be lost.
+        Change self.savefile to save them to a new file.
         """
+        if self.sightlines is not None and path.realpath(self.savefile) == path.realpath(self.loadfile):
+            raise ValueError("Only some of the sightlines were loaded from "+self.savefile+", so saving would lose the others. "
+                             "Set savefile to a different path to save only these sightlines.")
         if self.rank == 0:
             #We should make sure we have loaded all lazy-loaded things first.
             self._load_all_saved()
@@ -407,8 +413,8 @@ class Spectra:
         #First check it was not already loaded
         if np.size(array[key]) > 1:
             return
-        #If not, load it.
-        f = h5py.File(self.savefile, 'r')
+        #If not, load it. Note savefile may have been changed, to save to a new file.
+        f = h5py.File(self.loadfile, 'r')
         if np.size(key) == 2:
             array[key] = self._load_sightlines(f[array_name][str(key[0])][str(key[1])])
         elif np.size(key) == 3:
@@ -490,6 +496,8 @@ class Spectra:
             f = h5py.File(savefile, 'r')
         except IOError as io:
             raise IOError("Could not read saved data from: "+savefile+". If the file does not exist, try using reload_file=True") from io
+        #The file to read lazy-loaded arrays from
+        self.loadfile = savefile
         with f:
             grid_file = f["Header"]
             self.red = grid_file.attrs["redshift"]

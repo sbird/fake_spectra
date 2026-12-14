@@ -476,7 +476,7 @@ def savable_spectra(cls, tmp_path):
     """Make a bare object of type cls with just enough in it to save, and no spectra."""
     spec = cls.__new__(cls)
     spec.savefile = str(tmp_path / "spec.hdf5")
-    spec.rank = 0
+    (spec.rank, spec.sightlines) = (0, None)
     #At z = 3, sqrt(a) = 1/2.
     (spec.red, spec.nbins, spec.hubble, spec.box) = (3., 10, 0.7, 10000.)
     (spec.OmegaM, spec.omegab, spec.OmegaLambda, spec.Hz) = (0.3, 0.05, 0.7, 300.)
@@ -549,6 +549,42 @@ def test_resave_keeps_data(tmp_path, cls):
     assert before.keys() == after.keys()
     for (name, value) in before.items():
         np.testing.assert_array_equal(value, after[name], err_msg=name)
+
+@pytest.mark.parametrize("sightlines", [slice(1, 3), np.array([0, 3])])
+def test_save_subset(tmp_path, sightlines):
+    """Check that saving a subset of the sightlines cannot replace the full file, but can make a new one."""
+    spec = savable_spectra(spectra.Spectra, tmp_path)
+    spec.cofm = np.arange(12.).reshape(4, 3)
+    spec.axis = np.array([1, 2, 3, 1])
+    tau = np.arange(40.).reshape(4, 10)
+    spec.tau = {("H", 1, 1215): tau}
+    spec.colden = {("H", 1): 2*tau}
+    spec.save_file()
+    def load(savefile, **kwargs):
+        return spectra.Spectra(0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile=savefile, quiet=True, **kwargs)
+    subset = load("spec.hdf5", sightlines=sightlines)
+    with open(spec.savefile, 'rb') as ff:
+        before = ff.read()
+    with pytest.raises(ValueError, match="sightlines"):
+        subset.save_file()
+    #Nothing was changed
+    with open(spec.savefile, 'rb') as ff:
+        assert ff.read() == before
+    #tau is loaded before changing the name, and colden is not.
+    np.testing.assert_array_equal(subset.get_tau("H", 1, 1215), tau[sightlines])
+    subset.savefile = str(tmp_path / "subset.hdf5")
+    #The second time it replaces its own file, which is allowed.
+    for _ in range(2):
+        subset.save_file()
+        again = load("subset.hdf5")
+        assert again.NumLos == 2
+        np.testing.assert_array_equal(again.cofm, spec.cofm[sightlines])
+        np.testing.assert_array_equal(again.get_tau("H", 1, 1215), tau[sightlines])
+        np.testing.assert_array_equal(again.get_col_density("H", 1), 2*tau[sightlines])
+    full = load("spec.hdf5")
+    np.testing.assert_array_equal(full.get_tau("H", 1, 1215), tau)
+    #With all the sightlines we can still save to the same file
+    full.save_file()
 
 class FakeSnap:
     """Snapshot of cells equally spaced along a sightline, every other one with no carbon.
