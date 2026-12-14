@@ -499,13 +499,13 @@ class Profiles(object):
     def get_systems(self, close):
         """Get the absorption components merged into systems. This basically runs friends of friends on each spectrum and
         merges the closest systems until the closest systems are more than close km/s apart.
-        Only the column density and positions are defined for the merged systems; b parameter doesn't make sense."""
+        Only the column density and positions are defined for the merged systems; b parameter doesn't make sense.
+        The systems are sorted by position, unlike the components from get_b_params, get_positions and get_column_densities."""
         pos = self.get_positions()
         if np.size(pos) == 0:
             return self.get_column_densities(), pos
         sorter = np.argsort(pos)
         colden = self.get_column_densities()[sorter]
-        self.stddev_new = self.stddev_new[sorter]
         pos = pos[sorter]
         #Get maximum and minimum extent of absorbers: this starts off as just their peaks.
         maxpos = np.array(pos)
@@ -554,11 +554,13 @@ class _SingleProfileHelper(object):
         prof = Profiles(tau_t, self.dvbin, elem=self.elem, ion=self.ion, line=self.line)
         prof.do_fit()
         n_this, _ = prof.get_systems(self.close)
+        #Same order as the systems, so that if none were merged each b parameter goes with its column density.
+        b_this = prof.get_b_params()[np.argsort(prof.get_positions())]
         ftime = time.time()
         if self.verbose:
-            print("Fit: systems=", np.size(n_this), np.size(prof.get_b_params()), "N=", np.max(n_this, initial=0))
+            print("Fit: systems=", np.size(n_this), np.size(b_this), "N=", np.max(n_this, initial=0))
             print("Fit took: ", ftime-stime, " s")
-        return n_this, prof.get_b_params()
+        return n_this, b_this
 
 def get_voigt_fit_params(taus, dvbin, elem="H", ion=1, line=1215, verbose=False, close=0.):
     """Helper function to get the Voigt parameters, N_HI and b in a single call."""

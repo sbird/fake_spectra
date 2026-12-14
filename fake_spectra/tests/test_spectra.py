@@ -158,6 +158,29 @@ def test_voigtfit():
         #Check the fit is reasonable
         assert np.sum((tfit - tau)**2/(tau+0.5)**2)/np.size(tfit) < 0.05
 
+def test_voigtfit_systems():
+    """Check that merging components into systems does not change the components,
+    and that b parameters are returned with the right column density."""
+    fn = os.path.join(os.path.dirname(__file__), "example_civ_tau.npz")
+    dvbin = 5.0103430332365999
+    unsorted = 0
+    for tau in np.load(fn)["arr_0"]:
+        prof = voigtfit.Profiles(tau, dvbin, elem="C", ion=4, line=1548)
+        prof.do_fit()
+        before = [np.array(func()) for func in (prof.get_b_params, prof.get_positions, prof.get_column_densities)]
+        for close in (0., 50.):
+            (colden, _) = prof.get_systems(close)
+            np.testing.assert_allclose(np.sum(colden), np.sum(before[2]))
+            after = (prof.get_b_params(), prof.get_positions(), prof.get_column_densities())
+            for (aa, bb) in zip(after, before):
+                np.testing.assert_array_equal(aa, bb)
+        #Each pair of column density and b should be one of the components
+        (n_fit, b_fit) = voigtfit._SingleProfileHelper(dvbin, "C", 4, 1548)(tau)
+        assert sorted(zip(n_fit, b_fit)) == sorted(zip(before[2], before[0]))
+        unsorted += np.any(np.diff(before[1]) < 0)
+    #Otherwise this checks nothing
+    assert unsorted > 0
+
 def test_voigtfit_empty():
     """Check that spectra with no absorption have no components, and do not affect the fits to the others."""
     fn = os.path.join(os.path.dirname(__file__), "example_civ_tau.npz")
