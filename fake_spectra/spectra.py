@@ -180,7 +180,7 @@ class Spectra:
             elif kernel == "sph":
                 self.kernel_int = 1
             else:
-                raise ValueError("Unrecognised kernel %d" % kernel)
+                raise ValueError("Unrecognised kernel: %s. Supported are voronoi, tophat, quintic, cubic and sph." % kernel)
         except IOError:
             pass
         if savedir is None:

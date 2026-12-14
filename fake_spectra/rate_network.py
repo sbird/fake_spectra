@@ -49,8 +49,10 @@ class RateNetwork(object):
             self.recomb = RecombRatesVerner96()
         elif recomb == "B06":
             self.recomb = RecombRatesBadnell()
-        else:
+        elif recomb in ("C92", "Cen92"):
             self.recomb = RecombRatesCen92()
+        else:
+            raise ValueError("Unrecognised recombination rates: %s. Supported are V96, B06 and C92." % recomb)
         self.photo = PhotoRates(treecool_file=treecool_file)
         self.photo_factor = photo_factor
         self.f_bar = f_bar

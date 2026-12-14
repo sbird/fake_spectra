@@ -408,7 +408,9 @@ class BigFileSnapshot(AbstractSnapshot):
         except KeyError:
             kernel = 1
         #Other types are not yet supported.
-        assert kernel == 1 or kernel == 3
+        if kernel not in (1, 3):
+            raise ValueError("The snapshot used DensityKernel = %s (4 is quartic), which is not supported. "
+                             "Choose the closest with the kernel argument, eg, kernel='quintic'." % kernel)
         return kernel
 
     def get_peculiar_velocity(self, part_type, segment):
