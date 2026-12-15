@@ -111,6 +111,9 @@ class RateNetworkGas(gas_properties.GasProperties):
 
         out = np.ones_like(density)
         ii = np.where(ldensity < np.max(self.densgrid))
+        #Everything may be above the table, for example if it is all star forming. That is handled by our callers.
+        if np.size(ii) == 0:
+            return out, np.where(ldensity >= np.max(self.densgrid)), density, ienergy
         if (np.max(self.ienergygrid) < np.max(lienergy[ii])) or (np.min(self.ienergygrid) > np.min(lienergy[ii])):
             raise ValueError("Ienergy out of range: interp %g -> %g. Present: %g -> %g" % (np.min(self.ienergygrid), np.max(self.ienergygrid), np.min(lienergy[ii]), np.max(lienergy[ii])))
         #The spline extrapolates silently below the bottom of the density grid, so check explicitly.
