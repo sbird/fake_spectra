@@ -980,7 +980,9 @@ class Spectra:
         print("For ", line, " Angstrom")
         eq_width = self.equivalent_width(elem, ion, line)
         ii = np.where(eq_width > 0)
-        v_table = np.arange(np.log10(np.min(eq_width[ii])), np.log10(np.max(eq_width[ii])), dv)
+        (lmin, lmax) = (np.log10(np.min(eq_width[ii])), np.log10(np.max(eq_width[ii])))
+        #Enough bins that the last edge is above the widest line.
+        v_table = lmin + dv*np.arange(int(np.floor((lmax - lmin)/dv)) + 2)
         vbin = (v_table[1:]+v_table[:-1])/2.
         eqws = np.histogram(np.log10(eq_width[ii]), v_table, density=True)[0]
         return (vbin, eqws)
