@@ -50,6 +50,7 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
     //Things which should be from input
     int nbins, NumLos, compute_tau, kernel;
     long long Npart;
+    //atime is not used, but kept so that the arguments do not change.
     double box100, velfac, lambda, gamma, fosc, amumass, atime, tautail;
     npy_intp size[2];
     //Input variables in np format
@@ -155,7 +156,7 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
             return NULL;
         }
     }
-    ParticleInterp pint(nbins, lambda, gamma, fosc, amumass, box100, velfac, atime, Cofm, Axis ,NumLos, kernel, tautail);
+    ParticleInterp pint(nbins, lambda, gamma, fosc, amumass, box100, velfac, Cofm, Axis ,NumLos, kernel, tautail);
 
     PyObject * for_return;
     /* Allocate array space. This is (I hope) contiguous.

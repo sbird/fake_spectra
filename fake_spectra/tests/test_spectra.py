@@ -483,7 +483,7 @@ def savable_spectra(cls, tmp_path):
     (spec.discarded, spec.npart, spec.units) = (0, np.zeros(6), unitsystem.UnitSystem())
     (spec.cofm, spec.axis) = (np.zeros((2, 3)), np.ones(2, dtype=np.int32))
     (spec.tau_obs, spec.tau, spec.colden, spec.velocity) = ({}, {}, {}, {})
-    (spec.temp, spec.num_important, spec.dens_weight_dens) = ({}, {}, {})
+    (spec.temp, spec.dens_weight_dens) = ({}, {})
     return spec
 
 def test_savefile_version(tmp_path):
@@ -528,7 +528,7 @@ def test_resave_keeps_data(tmp_path, cls):
     """Check that loading a savefile and saving it again keeps every array, even if it was not used."""
     spec = savable_spectra(cls, tmp_path)
     spec.stellar = {}
-    names = ("tau_obs", "tau", "colden", "velocity", "temp", "num_important", "dens_weight_dens")
+    names = ("tau_obs", "tau", "colden", "velocity", "temp", "dens_weight_dens")
     for (ii, name) in enumerate(names):
         key = ("H", 1, 1215) if name == "tau" else ("H", 1)
         shape = (2, 10, 3) if name == "velocity" else (2, 10)

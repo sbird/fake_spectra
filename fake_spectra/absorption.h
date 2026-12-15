@@ -18,12 +18,11 @@ class LineAbsorption
          * velfac: factor to convert from distance to velocity units.
          * Should be  atime /h100 * Hz/1e3 (Hz in km/s/Mpc)
          * boxsize: Size of the box in comoving kpc/h
-         * atime: Scale factor
          * lambda: wavelength in cm
          * gamma: transition rate in 1/s
          * fosc: oscillation fraction
          * */
-        LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const double atime_i, const int kernel_i, const double tautail);
+        LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail);
 
         /* Add the absorption from a particle to the spectrum in the array
          * tau, or the density from the particle to the array colden,
@@ -60,7 +59,7 @@ class LineAbsorption
         /* Factor to turn b into a dimensionless Voigt profile broadening factor,
          * giving the balance between doppler and thermal broadening in km/s. */
         const double voigt_fac;
-        const double velfac, vbox, atime;
+        const double velfac, vbox;
         const kern_frac_func kern_frac;
         const int kernel;
 };

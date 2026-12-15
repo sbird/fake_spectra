@@ -138,15 +138,10 @@ class Spectra:
         self.velocity = {}
         self.temp = {}
         self.dens_weight_dens = {}
-        #A cache of the indices of particles near sightlines.
-        self.part_ind = {}
         #The sightlines to read from the savefile, None for all of them.
         if sightlines is not None and reload_file:
             raise ValueError("sightlines selects a subset of a savefile, so it cannot be used with reload_file")
         self.sightlines = sightlines
-        #This variable should be set to true once the sightlines are fixed, and the cache can be used.
-        self.cofm_final = False
-        self.num_important = {}
 
         self.discarded=0
         self.npart=0
@@ -360,9 +355,8 @@ class Spectra:
         #Temperature
         grp_grid = f.create_group("temperature")
         self._save_multihash(self.temp, grp_grid)
-        #Number of particles important for each spectrum
-        grp_grid = f.create_group("num_important")
-        self._save_multihash(self.num_important, grp_grid)
+        #This was never filled, but older versions need it to load the file.
+        f.create_group("num_important")
         #Density weighted density for each spectrum:
         #see get_dens_weighted_density for a description of what this is.
         grp_grid = f.create_group("density_weight_density")
@@ -555,10 +549,6 @@ class Spectra:
                         self.dens_weight_dens[(elem, int(ion))] = np.array([0])
             except KeyError:
                 pass
-            grp = f["num_important"]
-            for elem in grp.keys():
-                for ion in grp[elem].keys():
-                    self.num_important[(elem, int(ion))] = self._load_sightlines(grp[elem][ion])
             grp = f["spectra"]
             self.cofm = self._load_sightlines(grp["cofm"])
             self.axis = self._load_sightlines(grp["axis"])
@@ -875,8 +865,6 @@ class Spectra:
         self.cofm = cofm_DLA
         self.axis = self.axis[:ndla]
         self.colden[(elem, ion)] = H1_DLA
-        #Finalise the cofm array
-        self.cofm_final = True
         self.NumLos = ndla
 
     def get_cofm(self, num=None):
