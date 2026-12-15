@@ -1435,7 +1435,7 @@ class Spectra:
     def get_mean_flux(self, elem="H", ion=1, line=1215, tau_thresh=None):
         """Get the mean flux along a set of sightlines"""
         tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh)
-        return np.mean(np.exp(-tau))
+        return fstat.mean_flux_unscaled(tau, pool=self.pool)
 
     def get_flux_pdf(self, elem="H", ion=1, line=1215, nbins=20, mean_flux_desired=None, tau_thresh=None):
         """Get the flux PDF, a histogram of the flux values."""
