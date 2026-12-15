@@ -476,7 +476,7 @@ def savable_spectra(cls, tmp_path):
     """Make a bare object of type cls with just enough in it to save, and no spectra."""
     spec = cls.__new__(cls)
     spec.savefile = str(tmp_path / "spec.hdf5")
-    (spec.rank, spec.sightlines) = (0, None)
+    (spec.rank, spec.sightlines, spec._saved_tau) = (0, None, {})
     #At z = 3, sqrt(a) = 1/2.
     (spec.red, spec.nbins, spec.hubble, spec.box) = (3., 10, 0.7, 10000.)
     (spec.OmegaM, spec.omegab, spec.OmegaLambda, spec.Hz) = (0.3, 0.05, 0.7, 300.)
@@ -585,6 +585,52 @@ def test_save_subset(tmp_path, sightlines):
     np.testing.assert_array_equal(full.get_tau("H", 1, 1215), tau)
     #With all the sightlines we can still save to the same file
     full.save_file()
+
+@pytest.mark.parametrize("sightlines", [None, slice(0, 3)])
+@pytest.mark.parametrize("kwargs", [{"tau_thresh": 1e6}, {"mean_flux_desired": 0.6}, {"tau_thresh": 1e6, "mean_flux_desired": 0.6}])
+def test_take_tau(tmp_path, kwargs, sightlines):
+    """Check that filtering optical depths uses the stored array if it can be read again from the file,
+    but never changes an array which is not saved."""
+    (nbins, dvbin, key) = (1000, 5., ("H", 1, 1215))
+    vel = np.arange(nbins)*dvbin
+    tau = np.array([0.3*(1 + np.sin(2*np.pi*vel/(200.+10*ii))) for ii in range(4)])
+    hcd = voigtfit.HCDProfiles(nbins, dvbin)
+    tau[1] += np.roll(1e7*hcd.voigt_shape/np.max(hcd.voigt_shape), 70)
+    tau = tau.astype(np.float32)
+    spec = savable_spectra(spectra.Spectra, tmp_path)
+    (spec.cofm, spec.axis, spec.nbins, spec.box) = (np.zeros((4, 3)), np.ones(4, dtype=np.int32), nbins, 1e4)
+    spec.tau = {key: np.array(tau)}
+    spec.save_file()
+    def load():
+        return spectra.Spectra(0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile="spec.hdf5", quiet=True, sightlines=sightlines)
+    tau = tau[slice(None) if sightlines is None else sightlines]
+    again = load()
+    again.dvbin = dvbin
+    address = again.get_tau(*key).ctypes.data
+    result = again._filter_tau_rescale(*key, **kwargs)
+    expected = np.array(result)
+    assert not np.allclose(expected, tau)
+    #The array was moved, not copied, and is read again when needed.
+    assert result.ctypes.data == address
+    assert np.size(again.tau[key]) == 1
+    np.testing.assert_array_equal(again.get_tau(*key), tau)
+    #Not the same as in the file
+    again.tau[key] = np.array(tau)
+    np.testing.assert_array_equal(again._filter_tau_rescale(*key, **kwargs), expected)
+    np.testing.assert_array_equal(again.tau[key], tau)
+    #The file has gone
+    again = load()
+    again.dvbin = dvbin
+    again.get_tau(*key)
+    os.remove(again.savefile)
+    np.testing.assert_array_equal(again._filter_tau_rescale(*key, **kwargs), expected)
+    np.testing.assert_array_equal(again.get_tau(*key), tau)
+    #After saving it can be moved again
+    if sightlines is None:
+        again.save_file()
+        again._filter_tau_rescale(*key, **kwargs)
+        assert np.size(again.tau[key]) == 1
+        np.testing.assert_array_equal(again.get_tau(*key), tau)
 
 class FakeSnap:
     """Snapshot of cells equally spaced along a sightline, every other one with no carbon.

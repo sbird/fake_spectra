@@ -22,6 +22,7 @@ from __future__ import print_function
 import os
 from os import path
 import shutil
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import h5py
@@ -128,6 +129,8 @@ class Spectra:
         #Empty dictionary to add results to
         self.tau_obs = {}
         self.tau = {}
+        #Weak references to the arrays in self.tau which are the same as those in self.loadfile. See _take_tau.
+        self._saved_tau = {}
         self.sfr = {}
         self.vel_widths = {}
         self.absorber_width = {}
@@ -317,6 +320,11 @@ class Spectra:
             except IOError as io:
                 raise IOError("Could not open ", self.savefile, " for writing") from io
             self._save_file(f)
+            #Everything can now be read again from the new file. If it has only some of the sightlines
+            #in loadfile, self.sightlines is not right for it, so continue to use loadfile.
+            if self.sightlines is None:
+                self.loadfile = self.savefile
+                self._saved_tau = {key: weakref.ref(tau) for (key, tau) in self.tau.items()}
 
     def _save_file(self, f):
         """Saves to an open file handle, so it can be called by child classes which may want to save extra data."""
@@ -429,6 +437,8 @@ class Spectra:
         if array_name == "velocity" and version < 1:
             array[key] = array[key] / np.sqrt(self.atime)
         f.close()
+        if array_name == "tau":
+            self._saved_tau[key] = weakref.ref(array[key])
 
     def add_noise(self, snr, flux, spec_num=-1):
         """Compute a Gaussian noise vector from the flux variance and the SNR, as computed from optical depth
@@ -498,6 +508,7 @@ class Spectra:
             raise IOError("Could not read saved data from: "+savefile+". If the file does not exist, try using reload_file=True") from io
         #The file to read lazy-loaded arrays from
         self.loadfile = savefile
+        self._saved_tau = {}
         with f:
             grid_file = f["Header"]
             self.red = grid_file.attrs["redshift"]
@@ -994,7 +1005,9 @@ class Spectra:
         return colden/phys
 
     def get_tau(self, elem, ion, line, number=-1, force_recompute=False):
-        """Get the optical depth in each pixel along the sightline for a given line."""
+        """Get the optical depth in each pixel along the sightline for a given line.
+        If this was loaded from the savefile, the flux statistics with tau_thresh or mean_flux_desired
+        may change the array returned: copy it if you want to keep it. See _take_tau."""
         try:
             if force_recompute:
                 raise KeyError
@@ -1006,6 +1019,29 @@ class Spectra:
         if number >= 0:
             tau = tau[number, :]
         return tau
+
+    def _take_tau(self, elem, ion, line):
+        """Get an array of optical depths which the caller owns and can change, like a move in C++.
+        If the stored array is the same as the one in the savefile, it is returned without a copy, and
+        self.tau goes back to the placeholder for an array which is not yet loaded: get_tau will read it
+        from the savefile if it is needed again. Otherwise return a copy.
+        Note this means that an array from get_tau can be changed by a later call to this function."""
+        key = (elem, ion, line)
+        tau = self.get_tau(elem, ion, line)
+        saved = self._saved_tau.get(key)
+        if saved is None or saved() is not tau or not self._is_tau_in_file(key, tau.shape):
+            return np.array(tau)
+        self.tau[key] = np.array([0])
+        return tau
+
+    def _is_tau_in_file(self, key, shape):
+        """Check that optical depths of this shape can still be read from the savefile."""
+        try:
+            with h5py.File(self.loadfile, 'r') as f:
+                (nlos, nbins) = f["tau"]["/".join(str(kk) for kk in key)].shape
+        except (OSError, KeyError):
+            return False
+        return nbins == shape[1] and (nlos == shape[0] or self.sightlines is not None)
 
     def get_observer_tau(self, elem, ion, number=-1, force_recompute=False):
         """Get the optical depth for a particular element out of:
@@ -1338,14 +1374,14 @@ class Spectra:
             spos = cofm[:, :2]
         return spos
 
-    def _filter_tau_rescale(self, tau, tau_thresh=None, masktau=1, mean_flux_desired=None, elem="H", ion=1, line=1215):
-        """Filter optical depths to set pixels around optically thick absorbers to the mean flux,
+    def _filter_tau_rescale(self, elem, ion, line, tau_thresh=None, masktau=1, mean_flux_desired=None):
+        """Get optical depths, filtered to set pixels around optically thick absorbers to the mean flux,
            so that dF = 0.
         The algorithm is the same as Chabanier 2019.
         We find each DLA, identified using a maximum optical depth cut (tau_thresh).
         We then fit a voigt profile, mask the core, and correct the wings.
 
-        Arguments: tau: optical depth array.
+        Arguments: elem, ion, line: line to get the optical depth for.
                    tau_thresh: optical depth threshold at which to enable filtering.
                    masktau: The region where the optical depth in the fit
                             Voigt profile is larger than masktau is masked.
@@ -1353,17 +1389,18 @@ class Spectra:
         'Specifically, we mask all DLA pixels where the transmitted flux decreases by 20% or more
         and correct the transmitted flux of the remaining DLA pixels using a Voigt profile.' (2503.14741)
 
-        Does not change the input array, which is usually the one stored by get_tau.
+        To save memory, if the optical depths are in the savefile we take the stored array instead of copying it,
+        and they will be read from the file again when next needed. So any array from get_tau is changed: see _take_tau.
 
-        Returns: masked and rescaled tau array. This is the input array if there was nothing to do.
+        Returns: masked and rescaled tau array. This is the stored array if there was nothing to do, so do not change it.
         """
-
+        tau = self.get_tau(elem, ion, line)
         scale = 1.
         if mean_flux_desired is not None:
             #Find the desired mean flux before filtering (note this will be off by 10% or so)
             scale = fstat.mean_flux(tau, mean_flux_desired=mean_flux_desired, pool=self.pool)
-        mask = np.zeros_like(tau, dtype=bool)
         if tau_thresh is not None:
+            mask = np.zeros_like(tau, dtype=bool)
             tau_thresh /= scale
             masktau /= scale
             voigt = voigtfit.HCDProfiles(self.nbins, self.dvbin, elem=elem, ion=ion, line=line)
@@ -1372,9 +1409,8 @@ class Spectra:
             #pass rather than walking every sightline in python.
             strong = np.nonzero(np.max(tau, axis=1) > tau_thresh)[0]
             if np.size(strong) > 0:
-                #get_tau returns its stored array, so changing it would change all later results
-                #and anything saved to a file. Only copy if there is something to change.
-                tau = np.array(tau)
+                #This is the stored array, so we need our own before changing it.
+                tau = self._take_tau(elem, ion, line)
             for i in strong:
                 try:
                     tau[i], mask[i] = voigt.do_hcd_fit(tau[i], tau_thresh=tau_thresh, masktau=masktau)
@@ -1387,22 +1423,23 @@ class Spectra:
                 #Pass the mask rather than compressing the array, which is a full copy.
                 scale = fstat.mean_flux(tau, mean_flux_desired=mean_flux_desired, mask=mask if mask.any() else None, pool=self.pool)
         if mean_flux_desired is not None:
-            tau = np.multiply(tau, scale)
-            tau[mask] = -np.log(mean_flux_desired)
-        elif tau_thresh is not None:
-            tau[mask] = -np.log(np.mean(np.exp(-tau[~mask])))
+            if tau_thresh is None or np.size(strong) == 0:
+                tau = self._take_tau(elem, ion, line)
+            np.multiply(tau, scale, out=tau)
+            if tau_thresh is not None:
+                tau[mask] = -np.log(mean_flux_desired)
+        elif tau_thresh is not None and np.size(strong) > 0:
+            tau[mask] = -np.log(fstat.mean_flux_unscaled(tau, mask=mask, pool=self.pool))
         return tau
 
     def get_mean_flux(self, elem="H", ion=1, line=1215, tau_thresh=None):
         """Get the mean flux along a set of sightlines"""
-        tau = self.get_tau(elem, ion, line)
-        tau = self._filter_tau_rescale(tau, tau_thresh=tau_thresh, elem=elem, ion=ion, line=line)
+        tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh)
         return np.mean(np.exp(-tau))
 
     def get_flux_pdf(self, elem="H", ion=1, line=1215, nbins=20, mean_flux_desired=None, tau_thresh=None):
         """Get the flux PDF, a histogram of the flux values."""
-        tau = self.get_tau(elem, ion, line)
-        tau = self._filter_tau_rescale(tau, tau_thresh=tau_thresh, mean_flux_desired=mean_flux_desired, elem=elem, ion=ion, line=line)
+        tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh, mean_flux_desired=mean_flux_desired)
         return fstat.flux_pdf(tau, nbins=nbins, pool=self.pool)
 
     def get_flux_power_1D(self, elem="H", ion=1, line=1215, mean_flux_desired=None, window=False, tau_thresh=None, masktau=1):
@@ -1415,8 +1452,7 @@ class Spectra:
             window: if True, the flux power spectrum is divided by the window function for the pixel width.
                     This interacts poorly with mean flux rescaling.
             tau_thresh: threshold optical depth for a strong absorber. Pixels around the strong absorber are set to the mean flux after mean flux rescaling."""
-        tau = self.get_tau(elem, ion, line)
-        tau = self._filter_tau_rescale(tau, tau_thresh=tau_thresh, masktau=masktau, mean_flux_desired=mean_flux_desired, elem=elem, ion=ion, line=line)
+        tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh, masktau=masktau, mean_flux_desired=mean_flux_desired)
         #Mean flux rescaling does not commute with the spectrum resolution correction!
         if mean_flux_desired is not None and window is True and self.spec_res > 0:
             raise ValueError("Cannot sensibly rescale mean flux with gaussian smoothing")
@@ -1438,8 +1474,7 @@ class Spectra:
             dk: the k bin width to use for the power spectrum, in h/cMpc units. If None, the default is used which is 2pi/boxsize.
             Nmu: the number of mu bins to use for the power spectrum, the default 10 is what usually used for 3D correlation functions.
             """
-        tau = self.get_tau(elem, ion, line)
-        tau = self._filter_tau_rescale(tau, tau_thresh=tau_thresh, mean_flux_desired=mean_flux_desired, elem=elem, ion=ion, line=line)
+        tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh, mean_flux_desired=mean_flux_desired)
         (k, mu, avg_flux_power) = fstat.flux_power_3d(comm_nbodykit, tau, self.box, mean_flux_desired=None, dk=dk, Nmu=Nmu, quiet=False)
         # The fist row is the k=0, which we ommit
         return k[1:,:], mu[1:,:], avg_flux_power[1:,:]

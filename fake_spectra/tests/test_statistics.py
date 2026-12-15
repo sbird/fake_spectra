@@ -1,6 +1,7 @@
 """Module to test the flux statistics computation"""
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import math
 import signal
 import numpy as np
@@ -144,8 +145,7 @@ def testTauThreshKeepsTau(func):
     tau = tau.astype(np.float32)
     assert np.max(tau) > 1e6
     stored = np.array(tau)
-    #Like the real get_tau, this returns the stored array.
-    spec.get_tau = lambda *_: stored
+    (spec.tau, spec._saved_tau) = ({("H", 1, 1215): stored}, {})
     rescales = ({},) if func == "get_mean_flux" else ({}, {"mean_flux_desired": 0.6})
     for rescale in rescales:
         before = getattr(spec, func)(**rescale)
@@ -328,3 +328,12 @@ def testFluxPower3D(npix):
     assert np.all(np.isfinite(mu)) and np.all(np.isfinite(power))
     expected = (1 + beta*mu**2)**2
     np.testing.assert_allclose(power/np.mean(power), expected/np.mean(expected), rtol=0.15)
+
+def test_mean_flux_unscaled():
+    """The mean flux in blocks should be the same as all at once, with and without a mask, up to single precision rounding"""
+    tau = np.random.default_rng(2).exponential(0.5, (3, stat._MF_BLOCK+1001)).astype(np.float32)
+    mask = np.zeros_like(tau, dtype=bool)
+    mask[1, 5:2000] = True
+    for pool in (None, ThreadPoolExecutor(2)):
+        np.testing.assert_allclose(stat.mean_flux_unscaled(tau, pool=pool), np.mean(np.exp(-tau.astype(np.float64))), rtol=1e-6)
+        np.testing.assert_allclose(stat.mean_flux_unscaled(tau, mask=mask, pool=pool), np.mean(np.exp(-tau[~mask].astype(np.float64))), rtol=1e-6)

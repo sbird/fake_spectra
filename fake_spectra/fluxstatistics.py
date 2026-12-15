@@ -45,6 +45,38 @@ def _mean_flux_sums(block, scale):
     np.multiply(flux, tau, out=flux)
     return mean_flux, np.sum(flux, dtype=np.float64)
 
+def _blocks(tau, mask):
+    """Split the optical depths, and the mask if there is one, into blocks of _MF_BLOCK pixels."""
+    tau = np.ravel(tau)
+    if mask is not None:
+        mask = np.ravel(mask)
+    bounds = list(range(0, np.size(tau), _MF_BLOCK)) + [np.size(tau)]
+    return [(tau[ss:ee], None if mask is None else mask[ss:ee]) for (ss, ee) in zip(bounds[:-1], bounds[1:])]
+
+def _flux_sum(block):
+    """Sum of exp(-tau) over the unmasked pixels of one block of tau."""
+    (tau, mask) = block
+    flux = np.negative(tau)
+    np.exp(flux, out=flux)
+    if mask is not None:
+        flux[mask] = 0
+    return np.sum(flux, dtype=np.float64)
+
+def mean_flux_unscaled(tau, mask=None, pool=None):
+    """The mean flux, exp(-tau), over the pixels which are not masked.
+    This is done in blocks, so that it needs little memory.
+    Arguments:
+        tau - optical depths
+        mask - boolean array shaped like tau. True pixels are left out of the mean.
+        pool - ThreadPoolExecutor to sum the blocks with. The default of None means the sums are done in serial."""
+    blocks = _blocks(tau, mask)
+    if pool is None or len(blocks) == 1:
+        sums = [_flux_sum(bb) for bb in blocks]
+    else:
+        sums = list(pool.map(_flux_sum, blocks))
+    nbins = np.size(tau) - (0 if mask is None else np.count_nonzero(mask))
+    return math.fsum(sums) / nbins
+
 def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
     """Scale the optical depths by a constant value until we get the observed mean flux.
     ie, we want F_obs = bar{F} = < e^-tau >
@@ -62,16 +94,12 @@ def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
                which saves compressing the array before calling this.
     returns:
         scaling factor for tau."""
-    tau = np.ravel(tau)
     nbins = np.size(tau)
-    bounds = list(range(0, nbins, _MF_BLOCK)) + [nbins]
     if mask is not None:
-        mask = np.ravel(mask)
         nbins -= np.count_nonzero(mask)
     if nbins == 0:
         return 0
-    blocks = [(tau[ss:ee], None if mask is None else mask[ss:ee])
-              for (ss, ee) in zip(bounds[:-1], bounds[1:])]
+    blocks = _blocks(tau, mask)
     if len(blocks) == 1:
         pool = None
     newscale = 1.
