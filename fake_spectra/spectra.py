@@ -1270,10 +1270,8 @@ class Spectra:
         else:
             rho = self.get_col_density(elem, ion)
             cbins = np.max((int(np.round((close/self.dvbin))), 1))
-            rhob = np.array([np.sum(rho[:, cbins*i:cbins*(i+1)], axis=1) for i in range(int(np.shape(rho)[1]/cbins))]).T
-            #Check that fp roundoff is not too severe: this can sometimes trigger for silly reasons
-            #assert np.abs((np.sum(rhob) / np.sum(rho))-1) < 5e-2
-            rho = rhob
+            #Sum each group of cbins pixels. If they do not divide the sightline evenly, the last group is shorter.
+            rho = np.add.reduceat(rho, np.arange(0, np.shape(rho)[1], cbins), axis=1, dtype=np.float64)
         (tot_f_N, NHI_table) = np.histogram(rho, NHI_table)
         #The normalisation should be the total sightline distance.
         tot_f_N = tot_f_N/(width*dist*tot_lines)
