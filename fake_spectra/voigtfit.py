@@ -607,6 +607,33 @@ def _opt_power_fit(inputs, lb_params, ln_vals):
     gamm1 = inputs[1]
     return np.sum(abs(lb_params - _power_fit(ln_vals, lb0, gamm1)))
 
+def _sigma_reject(ln_vals, lb_params):
+    """Find the absorbers to use for the fit of the minimum b parameter: in each bin of 0.25 in log column density,
+    remove those with b parameters more than 2 sigma below the mean, iteratively. The mean and sigma are found
+    from those with b < 40 km/s, but larger b parameters are kept, as the fit is to the lower edge of the distribution.
+    Arguments: log column densities, sorted, between 12.5 and 14.5, and log b parameters.
+    Returns: boolean array, True for absorbers to use."""
+    final_retained = np.zeros(np.size(ln_vals), dtype=bool)
+    for i in range(8):
+        in_bin = (ln_vals >= 12.5+i*0.25)*(ln_vals < 12.5+(i+1)*0.25)
+        #No absorbers in this bin
+        if not np.any(in_bin):
+            continue
+        # current bin
+        bin_range = in_bin*(10**lb_params < 40)
+        n_removed = 1
+        while n_removed > 0:
+            dev = np.std(lb_params[bin_range]) # stddev in the bin, for this iteration
+            mean = np.mean(lb_params[bin_range]) # mean in the bin, for this iteration
+            keep = (abs(lb_params - mean) < 2*dev)
+            n_removed = np.sum(bin_range) - np.sum(bin_range*keep)
+            # only points which have true for all test so far will still be true
+            bin_range = bin_range*keep
+        # switch previously omitted points which are above the mean to true, including points over 40
+        bin_range[in_bin*(lb_params > mean)] = True
+        final_retained |= bin_range
+    return final_retained
+
 def get_b_param_dist(taus, dvbin, elem="H", ion=1, line=1215):
     """Get the power law betweeen the 'minimum' b parameter and column density,
     following Rudie 2012 and Schaye 1999."""
@@ -618,35 +645,9 @@ def get_b_param_dist(taus, dvbin, elem="H", ion=1, line=1215):
     ln_vals = np.log10(n_vals[used])[sort]
     lb_params = np.log10(b_params[used])[sort]
 
-    ###################### sigma rejection ###########################
-    # will add each bin to final_retained as we iterate through
-    # this works because the values are sorted
-    final_retained = np.empty(0, dtype=bool)
-
-    for i in range(8):
-        bin_edges = np.where((ln_vals >= 12.5+i*0.25)*(ln_vals < 12.5+(i+1)*0.25))
-        #No absorbers in this bin
-        if np.size(bin_edges) == 0:
-            continue
-        # current bin
-        bin_range = ((ln_vals >= 12.5+i*0.25)*(ln_vals < 12.5+(i+1)*0.25)*(10**lb_params < 40))
-        n_removed = 1
-        while n_removed > 0:
-            dev = np.std(lb_params[bin_range]) # stddev in the bin, for this iteration
-            mean = np.mean(lb_params[bin_range]) # mean in the bin, for this iteration
-            # keep includes all points, but we will only add those in the bin to final_retained
-            keep = (abs(lb_params - mean) < 2*dev)
-            n_removed = np.sum(bin_range) - np.sum(bin_range*keep)
-            # only points which have true for all test so far will still be true
-            bin_range = bin_range*keep
-
-        # switch previously omitted points which are above the mean to true, including points over 40
-        bin_range[(bin_range is False)*(lb_params > mean)] = True
-        final_retained = np.append(final_retained, bin_range[bin_edges[0][0]:bin_edges[0][-1]+1])
-
+    final_retained = _sigma_reject(ln_vals, lb_params)
     ln_vals = ln_vals[final_retained]
     lb_params = lb_params[final_retained]
-    #################################################################
 
     # The fit proceeds iteratively.
     result = np.array([np.log10(18), 0.17])

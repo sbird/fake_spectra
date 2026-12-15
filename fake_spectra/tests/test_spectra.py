@@ -796,3 +796,23 @@ def test_weighted_quantities_mpi():
         assert result is not None
         for (res, exp) in zip(result, expected):
             np.testing.assert_allclose(res, exp, rtol=1e-5)
+
+def test_b_param_sigma_reject():
+    """Absorbers with b parameters more than 2 sigma below the mean of their bin should be removed,
+    but those above the mean kept, even if more than 2 sigma above, or over 40 km/s."""
+    rng = np.random.default_rng(4)
+    #Two bins of log column density
+    ln_vals = np.sort(np.concatenate([rng.uniform(12.5, 12.75, 200), rng.uniform(13.5, 13.75, 200)]))
+    lb_params = np.log10(rng.normal(25, 2, 400))
+    (low, high, broad) = (10, 210, 390)
+    lb_params[[low, 300]] = np.log10(8.5)
+    lb_params[high] = np.log10(39.)
+    lb_params[broad] = np.log10(80.)
+    retained = voigtfit._sigma_reject(ln_vals, lb_params)
+    assert not retained[low] and not retained[300]
+    assert retained[high] and retained[broad]
+    #Everything above the mean is kept
+    for in_bin in (ln_vals < 13, ln_vals > 13):
+        mean = np.mean(lb_params[in_bin*(10**lb_params < 40)])
+        assert np.all(retained[in_bin*(lb_params > mean)])
+    assert np.sum(~retained) < 40
