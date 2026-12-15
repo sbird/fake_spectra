@@ -15,8 +15,8 @@ readme = {text = "Analysis tools for generating artificial spectra for SPH or me
 authors = [{name = "Simeon Bird", email = "spb@ucr.edu"}]
 # The SPDX string form of this, and project.license-files, need setuptools 77.
 license = {text = "MIT"}
-# The oldest version supported by numpy 2.0, which we need for np.trapezoid.
-requires-python = ">=3.9"
+# The oldest version available on the ubuntu-latest github runner.
+requires-python = ">=3.10"
 dependencies = [
     "numpy>=2.0",
     "scipy",
