@@ -289,7 +289,7 @@ class Profiles(object):
         #lambda_x is in Angstrom, want cm
         self.sigma_a = math.sqrt(3.0*math.pi*sigma_t/8.0) * line.lambda_X/1e8  * line.fosc_X
         #Speed of light in km/s
-        self.light = 2.99e5
+        self.light = 2.99792458e5
         #Set things up
         self.tau = tau
         #In km/s (the units of dvbin)

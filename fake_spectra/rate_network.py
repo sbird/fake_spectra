@@ -603,7 +603,7 @@ class CoolingRatesKWH92(object):
         #Electron mass in g
         me = 9.10938e-28
         #Speed of light in cm/s
-        cc = 2.99792e10
+        cc = 2.99792458e10
         return 4 * sigmat * rad_dens / (me*cc) * tcmb_red**4 * self.kB * (temp - tcmb_red)
 
 class CoolingRatesSherwood(CoolingRatesKWH92):

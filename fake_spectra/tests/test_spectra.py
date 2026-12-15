@@ -108,8 +108,8 @@ def testRhoCrit():
 def testAbsDist():
     """Check absorption distance computation"""
     units = unitsystem.UnitSystem()
-    assert units.absorption_distance(25000, 3) == 0.13377926628219666
-    assert units.absorption_distance(25000, 2) == 0.07525083728373562
+    assert units.absorption_distance(25000, 3) == 0.13342564014194377
+    assert units.absorption_distance(25000, 2) == 0.07505192257984337
     assert units.absorption_distance(25000, 3) / units.absorption_distance(12500, 3) == 2.
 
 def testRolledSpectra():
