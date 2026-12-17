@@ -1,8 +1,8 @@
 [build-system]
 # Minimum requirements for the build system to execute.
-# setuptools 61 is the first version to read metadata from pyproject.toml.
+# setuptools 77 is the first version to support SPDX license strings.
 requires = [
-    "setuptools>=61",
+    "setuptools>=77",
     "wheel",
     "numpy>=2.0",
 ]
@@ -13,8 +13,8 @@ version = "2.3.0"
 description = "Analysis tools for generating artificial spectra from simulations."
 readme = {text = "Analysis tools for generating artificial spectra for SPH or meshless cosmological simulation codes, including AREPO, Gadget, SIMBA, etc", content-type = "text/plain"}
 authors = [{name = "Simeon Bird", email = "spb@ucr.edu"}]
-# The SPDX string form of this, and project.license-files, need setuptools 77.
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 # The oldest version available on the ubuntu-latest github runner.
 requires-python = ">=3.10"
 dependencies = [
