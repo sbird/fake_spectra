@@ -33,7 +33,7 @@ class AbstractSnapshot(object):
         self.hdf_to_bigfile_map = { "Coordinates" : "Position",
                                     "Velocities": "Velocity", "Masses": "Mass",
                                     "NeutralHydrogenAbundance": "NeutralHydrogenFraction",
-                                    "GFM_Metallicity": "Metallicity"
+                                    "GFM_Metallicity": "Metallicity", "GFM_Metals": "Metals"
                                   }
         #This requires python 2.7
         self.bigfile_to_hdf_map = {v : k for (k,v) in self.hdf_to_bigfile_map.items()}

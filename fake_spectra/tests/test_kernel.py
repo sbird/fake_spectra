@@ -69,7 +69,8 @@ def write_hdf5(base, data, masstable=0.):
 def write_bigfile(base, data, kernel):
     """Write a BigFile snapshot, with the kernel type in the header"""
     bigfile = pytest.importorskip("bigfile")
-    names = {"Coordinates": "Position", "Masses": "Mass", "Velocities": "Velocity", "NeutralHydrogenAbundance": "NeutralHydrogenFraction"}
+    names = {"Coordinates": "Position", "Masses": "Mass", "Velocities": "Velocity", "NeutralHydrogenAbundance": "NeutralHydrogenFraction",
+             "GFM_Metals": "Metals"}
     npart = len(data["Density"])
     with bigfile.BigFile(str(base / "PART_003"), create=True) as ff:
         with ff.create("Header") as head:
@@ -138,6 +139,30 @@ def test_mpgadget(tmp_path, number, kernel, nngb):
     data = make_particles(kernel, nngb)
     write_bigfile(tmp_path, data, number)
     check_column(make_spectra(tmp_path), data, kernel)
+
+@pytest.mark.parametrize("mpgadget", [True, False])
+def test_metal_abundances(tmp_path, mpgadget):
+    """The mass fraction of each element should be read from the snapshot. MP-Gadget calls this block
+    Metals and Arepo GFM_Metals, but the elements are in the same order."""
+    data = make_particles(cubic, 33)
+    rng = np.random.default_rng(7)
+    #H, He, C, N, O, Ne, Mg, Si, Fe. Different for each element, and not the primordial values.
+    metals = np.array([0.7, 0.25, 9e-3, 8e-3, 7e-3, 6e-3, 5e-3, 4e-3, 3e-3])*rng.uniform(0.5, 1, (len(data["Density"]), 9))
+    data["GFM_Metals"] = metals
+    if mpgadget:
+        write_bigfile(tmp_path, data, 1)
+    else:
+        write_hdf5(tmp_path, data)
+    spec = make_spectra(tmp_path)
+    nseg = spec.snapshot_set.get_n_segments(part_type=0)
+    for (nn, elem) in enumerate(("H", "He", "C", "N", "O", "Ne", "Mg", "Si", "Fe")):
+        frac = np.concatenate([spec.get_mass_frac(elem, seg, spec.snapshot_set.get_blocklen(0, "Density", seg)) for seg in range(nseg)])
+        #Sort because the files are not read in order
+        np.testing.assert_allclose(np.sort(frac), np.sort(metals[:, nn]))
+    #hydrogen_column is for hydrogen with a mass fraction of 0.76
+    expected = hydrogen_column(spec, sph_column(spec, data, cubic, weight=metals[:, 2]))/0.76
+    expected *= spec.lines.get_mass("H")/spec.lines.get_mass("C")
+    np.testing.assert_allclose(spec.get_col_density("C", -1), expected, atol=5e-3*np.mean(expected), rtol=5e-3)
 
 def test_weighted_quantities(tmp_path):
     """The column density weighted quantities should be weighted by the contribution from each
