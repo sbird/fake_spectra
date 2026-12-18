@@ -84,7 +84,7 @@ BOOST_AUTO_TEST_CASE(check_compute_colden)
 {
     //Give it the properties of Lyman alpha, a 10 Mpc box size, and a velfac from z=3.
     double velfac = 414.50523718485636/1e3 * 0.2 / 0.71;
-    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, 1,SPH_CUBIC_SPLINE,1e-5);
+    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
 
     double colden[TNBINS] = {0};
     std::set<int> nonzero;
@@ -334,6 +334,157 @@ BOOST_FIXTURE_TEST_CASE(check_index_table, TestLines)
     BOOST_CHECK_EQUAL(nearby_array.part[nearby_array.offsets[8]],5);
 }
 
+/* Check that the segment of each line assigned to each cell is the part of the line
+ * closest to it, by comparing to a direct search.*/
+BOOST_AUTO_TEST_CASE(check_assign_cells)
+{
+    const double box = 100;
+    //Small numbers of particles check the periodic wrapping
+    const int nparts[7] = {1, 2, 3, 5, 30, 300, 3000};
+    srand48(42);
+    for(int trial = 0; trial < 140; trial++) {
+        const int npart = nparts[trial % 7];
+        std::vector<double> pos(3*npart), hh(npart, box);
+        for(int i = 0; i < 3*npart; i++) {
+            pos[i] = box*drand48();
+            //Put some on a lattice, so that some cells are at the same place along the line,
+            //or exactly the same distance from it.
+            if(trial % 3 == 0)
+                pos[i] = 10*floor(pos[i]/10);
+        }
+        double cofm[9];
+        for(int i = 0; i < 9; i++) {
+            if(trial % 2)
+                cofm[i] = box*drand48();
+            else
+                cofm[i] = 10*floor(10*drand48());
+        }
+        const int axis[3] = {1, 2, 3};
+        IndexTable tab(cofm, axis, 3, box);
+        const NearParticles near = tab.get_near_particles(&pos[0], &hh[0], npart);
+        for(int line = 0; line < 3; line++) {
+            BOOST_REQUIRE_EQUAL(near.size(line), npart);
+            const std::vector<double> lim = tab.assign_cells(line, near, &pos[0]);
+            BOOST_REQUIRE_EQUAL(lim.size(), 2*npart);
+            //The segments cover the line once
+            double total = 0;
+            for(int i = 0; i < npart; i++) {
+                if(lim[2*i] > 2*box)
+                    continue;
+                BOOST_CHECK(lim[2*i] >= 0 && lim[2*i] <= box);
+                BOOST_CHECK(lim[2*i+1] >= lim[2*i]);
+                total += lim[2*i+1] - lim[2*i];
+            }
+            FLOATS_NEAR_TO(total, box);
+            //and each point is in the segment of the closest cell.
+            for(int k = 0; k < 200; k++) {
+                const double xx = box*drand48();
+                double mindist = 1e30, owndist = 1e30;
+                for(int i = 0; i < npart; i++) {
+                    double dx = fabs(pos[3*near.part[near.offsets[line]+i]+line] - xx);
+                    dx = std::min(dx, box - dx);
+                    const double dist = dx*dx + near.dr2[near.offsets[line]+i];
+                    mindist = std::min(mindist, dist);
+                    if((xx >= lim[2*i] && xx <= lim[2*i+1]) || (xx + box >= lim[2*i] && xx + box <= lim[2*i+1]))
+                        owndist = std::min(owndist, dist);
+                }
+                BOOST_CHECK_SMALL(owndist - mindist, 1e-8);
+            }
+        }
+    }
+    //No particles near a line
+    const double cofm[3] = {50, 50, 50}, pos[3] = {10, 10, 10}, hh[1] = {1};
+    const int axis[1] = {1};
+    IndexTable tab(cofm, axis, 1, box);
+    BOOST_CHECK(tab.assign_cells(0, tab.get_near_particles(pos, hh, 1), pos).empty());
+}
+
+/* Squared distance from the point xx on a line to the cell which owns it, given the segments from assign_cells.*/
+static double owner_dist2(const NearParticles& list, const std::vector<double>& segs, const int line, const int axis, const double xx, const double pos[], const double box)
+{
+    double dist = 1e30;
+    for(size_t i = 0; i < segs.size()/2; i++)
+        if((xx >= segs[2*i] && xx <= segs[2*i+1]) || (xx + box >= segs[2*i] && xx + box <= segs[2*i+1])) {
+            double dx = fabs(pos[3*list.part[list.offsets[line]+i]+axis-1] - xx);
+            dx = std::min(dx, box - dx);
+            dist = std::min(dist, dx*dx + list.dr2[list.offsets[line]+i]);
+        }
+    return dist;
+}
+
+/* Check that get_near_cells finds every cell which owns part of a line, whatever the smoothing lengths:
+ * the segments should be the same as when all the particles are considered.*/
+BOOST_AUTO_TEST_CASE(check_near_cells)
+{
+    const double box = 100;
+    const int nparts[6] = {1, 2, 5, 30, 300, 3000};
+    const int nline = 60;
+    srand48(43);
+    for(int trial = 0; trial < 120; trial++) {
+        const int npart = nparts[trial % 6];
+        std::vector<double> pos(3*npart), hh(npart), all(npart, box);
+        for(int i = 0; i < npart; i++) {
+            //Half the particles are in a small clump, which may be on the edge of the box
+            for(int j = 0; j < 3; j++) {
+                if(i % 2)
+                    pos[3*i+j] = box*drand48();
+                else
+                    pos[3*i+j] = fmod(box + (trial % 5)*20 + 5*(drand48()-0.5), box);
+                if(trial % 4 == 0)
+                    pos[3*i+j] = 10*floor(pos[3*i+j]/10);
+            }
+            //Most particles are further than a smoothing length from every line
+            if(trial % 3)
+                hh[i] = 20*drand48()*drand48();
+            else
+                hh[i] = 1e-3;
+        }
+        //Each line needs at least one particle within a smoothing length
+        hh[0] = box;
+        std::vector<double> cofm(3*nline);
+        std::vector<int> axis(nline);
+        for(int i = 0; i < nline; i++) {
+            axis[i] = i % 3 + 1;
+            for(int j = 0; j < 3; j++) {
+                if(i % 2)
+                    cofm[3*i+j] = box*drand48();
+                else
+                    cofm[3*i+j] = (trial % 5)*20 + 10*(drand48()-0.5);
+            }
+        }
+        IndexTable tab(&cofm[0], &axis[0], nline, box);
+        const NearParticles near = tab.get_near_cells(&pos[0], &hh[0], npart);
+        const NearParticles every = tab.get_near_particles(&pos[0], &all[0], npart);
+        BOOST_REQUIRE_EQUAL(near.nlines(), nline);
+        for(int line = 0; line < nline; line++) {
+            const std::vector<double> lim = tab.assign_cells(line, near, &pos[0]);
+            const std::vector<double> full = tab.assign_cells(line, every, &pos[0]);
+            //Length of the line in each particle. Some may be the same distance from all of it, so compare distances below.
+            double total = 0;
+            for(size_t i = 0; i < lim.size()/2; i++)
+                if(lim[2*i] < 2*box)
+                    total += lim[2*i+1] - lim[2*i];
+            FLOATS_NEAR_TO(total, box);
+            for(int k = 0; k < 50; k++) {
+                const double xx = box*drand48();
+                //Distance from this point to its owner
+                const double dist_near = owner_dist2(near, lim, line, axis[line], xx, &pos[0], box);
+                const double dist_all = owner_dist2(every, full, line, axis[line], xx, &pos[0], box);
+                BOOST_CHECK_SMALL(dist_near - dist_all, 1e-8);
+            }
+        }
+    }
+    //Nothing within a smoothing length of the line, and then no particles at all
+    const double cofm[3] = {50, 50, 50};
+    const int axis[1] = {1};
+    IndexTable tab(cofm, axis, 1, box);
+    const double pos[3] = {50, 60, 50};
+    const double small = 9, large = 11;
+    BOOST_CHECK_THROW(tab.get_near_cells(pos, &small, 1), std::invalid_argument);
+    BOOST_CHECK_EQUAL(tab.get_near_cells(pos, &large, 1).size(0), 1);
+    BOOST_CHECK_THROW(tab.get_near_cells(NULL, NULL, 0), std::invalid_argument);
+}
+
 BOOST_AUTO_TEST_CASE(check_profile)
 {
     //Check that the Voigt profile is as we expect.
@@ -412,12 +563,15 @@ BOOST_AUTO_TEST_CASE(check_wide_absorber)
         SingleAbsorber tophat(bb, 0, vhigh, 1.e-8, TOP_HAT_KERNEL);
         //The mesh kernel takes the limits of the segment, and has no normalisation
         SingleAbsorber mesh(bb, 10, 10+2*vhigh, 1.e-8, VORONOI_MESH);
+        //A segment which starts at the edge of the box
+        SingleAbsorber edge(bb, 0, 2*vhigh, 1.e-8, VORONOI_MESH);
         const double peak = bb*sqrt(M_PI)*erf(vhigh/bb);
         for(double vv = 0; vv < vhigh + 3*bb; vv += 0.1*bb)
         {
             const double exact = bb*sqrt(M_PI)/2*(erf((vhigh-vv)/bb) + erf((vhigh+vv)/bb));
             BOOST_CHECK_SMALL(tophat.tau_kern_outer(vv,vv)*4*M_PI/3 - exact, 0.0125*peak);
             BOOST_CHECK_SMALL(mesh.tau_kern_outer(vv,vv) - exact, 0.0125*peak);
+            BOOST_CHECK_SMALL(edge.tau_kern_outer(vv,vv) - exact, 0.0125*peak);
         }
     }
 }
@@ -431,7 +585,7 @@ BOOST_AUTO_TEST_CASE(check_add_tau)
 {
     //Give it the properties of Lyman alpha, a 10 Mpc box size, and a velfac from z=3.
     double velfac = 414.50523718485636/1e3 * 0.2 / 0.71;
-    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, 0.25, SPH_CUBIC_SPLINE,1e-5);
+    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
     //Since SingleAbsorber is tested above, use it in this test
     double temp = 2e4;
     double bb  = sqrt(2.0*BOLTZMANN/(PROTONMASS))/1e5*sqrt(temp/1.00794);
@@ -476,7 +630,7 @@ BOOST_AUTO_TEST_CASE(check_tau_colden_consistency)
 {
     //Give it the properties of Lyman alpha, a 10 Mpc box size, and a velfac from z=3.
     double velfac = 414.50523718485636/1e3 * 0.2 / 0.71;
-    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, 0.25,SPH_CUBIC_SPLINE,1e-5);
+    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
     //Since SingleAbsorber is tested above, use it in this test
     double temp = 2e4;
     double smooth = 3;

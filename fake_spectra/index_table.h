@@ -4,8 +4,6 @@
 #include <vector>
 #include <cmath>
 
-#define RESO 0.1 // for arepo
-
 /* The particles near each sightline, stored compressed: the entries for
  * line i are the range [offsets[i], offsets[i+1]) of part and dr2, in
  * increasing particle order.
@@ -68,7 +66,7 @@ public:
         //Counting sort of the lines into their cells.
         std::vector<int> cell(nlines);
         for(size_t i = 0; i < nlines; i++) {
-            cell[i] = which_cell(cofm[3*lines[i]+p1], cofm[3*lines[i]+p2]);
+            cell[i] = which_cell(wrap_pos(cofm[3*lines[i]+p1]), wrap_pos(cofm[3*lines[i]+p2]));
             cellstart[cell[i]+1]++;
         }
         for(size_t i = 1; i < cellstart.size(); i++)
@@ -78,8 +76,8 @@ public:
             const int k = where[cell[i]]++;
             //Kept in double, as they are in cofm: rounding the line position
             //to float would move dr2 in the last few digits.
-            c1[k] = cofm[3*lines[i]+p1];
-            c2[k] = cofm[3*lines[i]+p2];
+            c1[k] = wrap_pos(cofm[3*lines[i]+p1]);
+            c2[k] = wrap_pos(cofm[3*lines[i]+p2]);
             lineid[k] = lines[i];
         }
     }
@@ -119,7 +117,22 @@ private:
     inline int ifloor(const double x) const
     {
         const int i = (int) x;
-        return (x < i) ? i-1 : i;
+        if(x < i)
+            return i-1;
+        return i;
+    }
+
+    //The box is periodic, so move a line outside it to its image in [0, boxsize).
+    //Otherwise it would be in a cell which the particles near it do not search.
+    inline double wrap_pos(const double x) const
+    {
+        if(x >= 0 && x < boxsize)
+            return x;
+        const double wrapped = x - boxsize*floor(x/boxsize);
+        //A tiny negative position rounds to boxsize, and the roundoff could also leave it just below zero.
+        if(wrapped >= 0 && wrapped < boxsize)
+            return wrapped;
+        return 0;
     }
 
     //The cell range searched extends at most one box either way, so the
@@ -165,7 +178,7 @@ private:
     int p1, p2;
     //Where each cell starts in the three arrays below: ncell*ncell+1 entries.
     std::vector<int> cellstart;
-    //The transverse coordinates of each line and its index in cofm and axis,
+    //The transverse coordinates of each line, inside the box, and its index in cofm and axis,
     //in cell order.
     std::vector<double> c1, c2;
     std::vector<int> lineid;
@@ -178,7 +191,12 @@ public:
 
   //Find the particles near each line.
   NearParticles get_near_particles(const double pos[], const double hh[], const long long npart);
-  double * assign_cells(const int i, const NearParticles& nearby, const double pos[]);
+  //Find the particles whose Voronoi cells may contain part of each line. These can be further from it than hh.
+  //For each line the particles are not in any particular order.
+  //Throws std::invalid_argument if a line has no particles within hh.
+  NearParticles get_near_cells(const double pos[], const double hh[], const long long npart);
+  //Find the segment of a line which is inside the Voronoi cell of each particle from get_near_cells.
+  std::vector<double> assign_cells(const int i, const NearParticles& nearby, const double pos[]);
 
   //Get the axis of a line
   inline int get_axis(const int iproc)

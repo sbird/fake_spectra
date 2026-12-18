@@ -18,12 +18,11 @@ class LineAbsorption
          * velfac: factor to convert from distance to velocity units.
          * Should be  atime /h100 * Hz/1e3 (Hz in km/s/Mpc)
          * boxsize: Size of the box in comoving kpc/h
-         * atime: Scale factor
          * lambda: wavelength in cm
          * gamma: transition rate in 1/s
          * fosc: oscillation fraction
          * */
-        LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const double atime_i, const int kernel_i, const double tautail);
+        LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail);
 
         /* Add the absorption from a particle to the spectrum in the array
          * tau, or the density from the particle to the array colden,
@@ -38,12 +37,13 @@ class LineAbsorption
          *
          * Input:
          * dr2: transverse distance to spectra from particle (comoving kpc/h)
-         * dens: value of density field for absorbing species (1e10 M_sun / h / (comoving kpc/h)^3 from C extractor
-         * or amu/cm^2 kpc/h from the python module)
+         * dens: density contributed by this particle for the absorbing species, m / smooth^3 (amu/cm^2 kpc/h).
+         * For SPH this is not the gas density, which includes the neighbouring particles.
+         * For the voronoi kernel it is the gas density in the cell.
          * ppos: particle distance from box edge parallel to spectrum (comoving kpc/h)
          * pvel: particle velocity parallel to spectrum (physical km/s) (not needed for colden)
          * temp: particle temperature (K) (not needed for colden)
-         * smooth: particle smoothing length (comoving kpc/h)
+         * smooth: particle smoothing length, where the kernel reaches zero (comoving kpc/h)
          */
         void add_colden_particle(double * colden, const int nbins, const double dr2, const double dens, const double ppos, const double smooth);
         void add_tau_particle(double * tau, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth);
@@ -59,7 +59,7 @@ class LineAbsorption
         /* Factor to turn b into a dimensionless Voigt profile broadening factor,
          * giving the balance between doppler and thermal broadening in km/s. */
         const double voigt_fac;
-        const double velfac, vbox, atime;
+        const double velfac, vbox;
         const kern_frac_func kern_frac;
         const int kernel;
 };
