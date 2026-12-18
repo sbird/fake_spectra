@@ -5,6 +5,7 @@ over particles, so evaluate it directly and compare it to the column density in 
 import h5py
 import numpy as np
 import pytest
+from scipy.spatial import cKDTree
 
 from fake_spectra import abstractsnapshot as absn
 from fake_spectra import spectra
@@ -264,3 +265,72 @@ def test_sightlines_outside_box(tmp_path):
             (inside, outside) = [func(ss) for ss in specs]
             assert np.min(np.sum(inside, axis=1)) > 0
             np.testing.assert_allclose(outside, inside, rtol=1e-5, atol=1e-5*np.mean(inside))
+
+def mesh_spectra(pos, dens, smooth, cofm, axis, nbins, get_tau=0):
+    """Column density (or optical depth) along sightlines from the code, with the voronoi kernel"""
+    return _Particle_Interpolate(get_tau, nbins, 2, BOX, 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, np.zeros_like(pos), dens,
+                                 np.full(len(pos), 1e4), smooth, axis, cofm)
+
+def mesh_column(pos, dens, cofm, axis, nbins, nsub):
+    """Column density in each pixel from a direct search for the closest cell to nsub points in each."""
+    tree = cKDTree(pos, boxsize=BOX)
+    result = np.empty((len(cofm), nbins))
+    for ii, (line, ax) in enumerate(zip(cofm, axis)):
+        points = np.repeat(line[np.newaxis, :], nbins*nsub, axis=0)
+        points[:, ax-1] = (np.arange(nbins*nsub)+0.5)*BOX/(nbins*nsub)
+        (_, cell) = tree.query(points)
+        result[ii] = np.mean(dens[cell].reshape(nbins, nsub), axis=1)*BOX/nbins
+    return result
+
+def test_voronoi_small_smoothing():
+    """A sightline belongs to the closest cell, even if it is further from it than the smoothing length.
+    This happens for a cell at the edge of a dense clump, which extends into the diffuse gas around it."""
+    #The first cell is always closer to the line, but only the second is within a smoothing length of it.
+    pos = np.array([[300., 515, 500], [300., 500, 525]])
+    dens = np.array([100., 1.])
+    cofm = np.array([[0., 500, 500]])
+    axis = np.array([1], dtype=np.int32)
+    for smooth in ([10., 80.], [80., 80.]):
+        colden = mesh_spectra(pos, dens, np.array(smooth), cofm, axis, 10)
+        np.testing.assert_allclose(colden, 100*BOX/10, rtol=1e-10)
+
+@pytest.mark.parametrize("get_tau", [0, 1])
+def test_voronoi_empty_sightline(get_tau):
+    """A sightline with nothing within a smoothing length is an error, as the snapshot is probably broken."""
+    pos = np.array([[300., 515, 500], [300., 500, 525]])
+    #Only the second sightline is empty
+    cofm = np.array([[0., 515, 500], [0., 500, 500]])
+    axis = np.array([1, 1], dtype=np.int32)
+    with pytest.raises(ValueError, match="1 of 2 sightlines have no gas cells .* sightline 1, along axis 1"):
+        mesh_spectra(pos, np.ones(2), np.array([10., 10.]), cofm, axis, 10, get_tau)
+    #No gas at all
+    with pytest.raises(ValueError, match="2 of 2 sightlines"):
+        mesh_spectra(np.empty((0, 3)), np.empty(0), np.empty(0), cofm, axis, 10, get_tau)
+
+@pytest.mark.parametrize("nlines", [3, 600])
+def test_voronoi_clump(nlines):
+    """Compare the voronoi kernel to a direct search for the closest cell, with dense clumps in diffuse gas
+    and smoothing lengths which reflect the local density."""
+    rng = np.random.default_rng(11)
+    clumps = [rng.normal(rng.uniform(0, BOX, 3), width, (400, 3)) for width in (5, 10, 20, 40)]
+    pos = np.concatenate(clumps + [rng.uniform(0, BOX, (300, 3))]) % BOX
+    #Distance to the 8th neighbour
+    smooth = cKDTree(pos, boxsize=BOX).query(pos, k=9)[0][:, -1]
+    dens = 1/smooth
+    #Put most of the sightlines near the clumps
+    cofm = pos[rng.choice(len(pos), nlines)] + rng.normal(0, 20, (nlines, 3))
+    cofm %= BOX
+    axis = np.arange(nlines, dtype=np.int32) % 3 + 1
+    expected = mesh_column(pos, dens, cofm, axis, 20, 500)
+    colden = mesh_spectra(pos, dens, smooth, cofm, axis, 20)
+    #Accuracy is limited by the number of points in the direct search
+    np.testing.assert_allclose(colden, expected, rtol=0.01, atol=0.01*np.mean(expected))
+    #Smoothing lengths should make no difference at all, as the mesh does not depend on them.
+    #They change the order in which the cells are added together.
+    #A few have to be large so that there is something within a smoothing length of each sightline.
+    tiny = np.full(len(pos), 1e-3*BOX)
+    tiny[::100] = BOX
+    for other in (np.full(len(pos), BOX), tiny):
+        for get_tau in (0, 1):
+            np.testing.assert_allclose(mesh_spectra(pos, dens, other, cofm, axis, 20, get_tau),
+                                       mesh_spectra(pos, dens, smooth, cofm, axis, 20, get_tau), rtol=1e-8)

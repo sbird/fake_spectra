@@ -1,6 +1,7 @@
 #include <Python.h>
 #include "numpy/arrayobject.h"
 #include "part_int.h"
+#include <stdexcept>
 
 /*Wraps the flux_extractor into a python module called spectra_priv. Don't call this directly, call the python wrapper.*/
 
@@ -179,7 +180,14 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
         double * tau = (double *) PyArray_DATA(tau_out);
         PyArray_FILLWBYTE(tau_out, 0);
         //Do the work
-        pint.compute_tau(tau, Pos, Vel, Dens, Temp, Hh, Npart);
+        try {
+            pint.compute_tau(tau, Pos, Vel, Dens, Temp, Hh, Npart);
+        }
+        catch(const std::invalid_argument& err) {
+            Py_DECREF(tau_out);
+            PyErr_SetString(PyExc_ValueError, err.what());
+            return NULL;
+        }
 
         //Build a tuple from the interp struct
         for_return = Py_BuildValue("O", tau_out);
@@ -196,7 +204,14 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
         PyArray_FILLWBYTE(colden_out, 0);
 
         //Do the work
-        pint.compute_colden(colden, Pos, Dens, Hh, Npart);
+        try {
+            pint.compute_colden(colden, Pos, Dens, Hh, Npart);
+        }
+        catch(const std::invalid_argument& err) {
+            Py_DECREF(colden_out);
+            PyErr_SetString(PyExc_ValueError, err.what());
+            return NULL;
+        }
 
         //Build a tuple from the interp struct
         for_return = Py_BuildValue("O", colden_out);

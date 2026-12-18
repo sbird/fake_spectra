@@ -117,7 +117,9 @@ private:
     inline int ifloor(const double x) const
     {
         const int i = (int) x;
-        return (x < i) ? i-1 : i;
+        if(x < i)
+            return i-1;
+        return i;
     }
 
     //The box is periodic, so move a line outside it to its image in [0, boxsize).
@@ -128,7 +130,9 @@ private:
             return x;
         const double wrapped = x - boxsize*floor(x/boxsize);
         //A tiny negative position rounds to boxsize, and the roundoff could also leave it just below zero.
-        return (wrapped >= 0 && wrapped < boxsize) ? wrapped : 0;
+        if(wrapped >= 0 && wrapped < boxsize)
+            return wrapped;
+        return 0;
     }
 
     //The cell range searched extends at most one box either way, so the
@@ -187,7 +191,11 @@ public:
 
   //Find the particles near each line.
   NearParticles get_near_particles(const double pos[], const double hh[], const long long npart);
-  //Find the segment of a line which is inside the Voronoi cell of each particle near it.
+  //Find the particles whose Voronoi cells may contain part of each line. These can be further from it than hh.
+  //For each line the particles are not in any particular order.
+  //Throws std::invalid_argument if a line has no particles within hh.
+  NearParticles get_near_cells(const double pos[], const double hh[], const long long npart);
+  //Find the segment of a line which is inside the Voronoi cell of each particle from get_near_cells.
   std::vector<double> assign_cells(const int i, const NearParticles& nearby, const double pos[]);
 
   //Get the axis of a line

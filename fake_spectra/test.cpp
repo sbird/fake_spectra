@@ -353,8 +353,12 @@ BOOST_AUTO_TEST_CASE(check_assign_cells)
                 pos[i] = 10*floor(pos[i]/10);
         }
         double cofm[9];
-        for(int i = 0; i < 9; i++)
-            cofm[i] = (trial % 2 ? box*drand48() : 10*floor(10*drand48()));
+        for(int i = 0; i < 9; i++) {
+            if(trial % 2)
+                cofm[i] = box*drand48();
+            else
+                cofm[i] = 10*floor(10*drand48());
+        }
         const int axis[3] = {1, 2, 3};
         IndexTable tab(cofm, axis, 3, box);
         const NearParticles near = tab.get_near_particles(&pos[0], &hh[0], npart);
@@ -393,6 +397,92 @@ BOOST_AUTO_TEST_CASE(check_assign_cells)
     const int axis[1] = {1};
     IndexTable tab(cofm, axis, 1, box);
     BOOST_CHECK(tab.assign_cells(0, tab.get_near_particles(pos, hh, 1), pos).empty());
+}
+
+/* Squared distance from the point xx on a line to the cell which owns it, given the segments from assign_cells.*/
+static double owner_dist2(const NearParticles& list, const std::vector<double>& segs, const int line, const int axis, const double xx, const double pos[], const double box)
+{
+    double dist = 1e30;
+    for(size_t i = 0; i < segs.size()/2; i++)
+        if((xx >= segs[2*i] && xx <= segs[2*i+1]) || (xx + box >= segs[2*i] && xx + box <= segs[2*i+1])) {
+            double dx = fabs(pos[3*list.part[list.offsets[line]+i]+axis-1] - xx);
+            dx = std::min(dx, box - dx);
+            dist = std::min(dist, dx*dx + list.dr2[list.offsets[line]+i]);
+        }
+    return dist;
+}
+
+/* Check that get_near_cells finds every cell which owns part of a line, whatever the smoothing lengths:
+ * the segments should be the same as when all the particles are considered.*/
+BOOST_AUTO_TEST_CASE(check_near_cells)
+{
+    const double box = 100;
+    const int nparts[6] = {1, 2, 5, 30, 300, 3000};
+    const int nline = 60;
+    srand48(43);
+    for(int trial = 0; trial < 120; trial++) {
+        const int npart = nparts[trial % 6];
+        std::vector<double> pos(3*npart), hh(npart), all(npart, box);
+        for(int i = 0; i < npart; i++) {
+            //Half the particles are in a small clump, which may be on the edge of the box
+            for(int j = 0; j < 3; j++) {
+                if(i % 2)
+                    pos[3*i+j] = box*drand48();
+                else
+                    pos[3*i+j] = fmod(box + (trial % 5)*20 + 5*(drand48()-0.5), box);
+                if(trial % 4 == 0)
+                    pos[3*i+j] = 10*floor(pos[3*i+j]/10);
+            }
+            //Most particles are further than a smoothing length from every line
+            if(trial % 3)
+                hh[i] = 20*drand48()*drand48();
+            else
+                hh[i] = 1e-3;
+        }
+        //Each line needs at least one particle within a smoothing length
+        hh[0] = box;
+        std::vector<double> cofm(3*nline);
+        std::vector<int> axis(nline);
+        for(int i = 0; i < nline; i++) {
+            axis[i] = i % 3 + 1;
+            for(int j = 0; j < 3; j++) {
+                if(i % 2)
+                    cofm[3*i+j] = box*drand48();
+                else
+                    cofm[3*i+j] = (trial % 5)*20 + 10*(drand48()-0.5);
+            }
+        }
+        IndexTable tab(&cofm[0], &axis[0], nline, box);
+        const NearParticles near = tab.get_near_cells(&pos[0], &hh[0], npart);
+        const NearParticles every = tab.get_near_particles(&pos[0], &all[0], npart);
+        BOOST_REQUIRE_EQUAL(near.nlines(), nline);
+        for(int line = 0; line < nline; line++) {
+            const std::vector<double> lim = tab.assign_cells(line, near, &pos[0]);
+            const std::vector<double> full = tab.assign_cells(line, every, &pos[0]);
+            //Length of the line in each particle. Some may be the same distance from all of it, so compare distances below.
+            double total = 0;
+            for(size_t i = 0; i < lim.size()/2; i++)
+                if(lim[2*i] < 2*box)
+                    total += lim[2*i+1] - lim[2*i];
+            FLOATS_NEAR_TO(total, box);
+            for(int k = 0; k < 50; k++) {
+                const double xx = box*drand48();
+                //Distance from this point to its owner
+                const double dist_near = owner_dist2(near, lim, line, axis[line], xx, &pos[0], box);
+                const double dist_all = owner_dist2(every, full, line, axis[line], xx, &pos[0], box);
+                BOOST_CHECK_SMALL(dist_near - dist_all, 1e-8);
+            }
+        }
+    }
+    //Nothing within a smoothing length of the line, and then no particles at all
+    const double cofm[3] = {50, 50, 50};
+    const int axis[1] = {1};
+    IndexTable tab(cofm, axis, 1, box);
+    const double pos[3] = {50, 60, 50};
+    const double small = 9, large = 11;
+    BOOST_CHECK_THROW(tab.get_near_cells(pos, &small, 1), std::invalid_argument);
+    BOOST_CHECK_EQUAL(tab.get_near_cells(pos, &large, 1).size(0), 1);
+    BOOST_CHECK_THROW(tab.get_near_cells(NULL, NULL, 0), std::invalid_argument);
 }
 
 BOOST_AUTO_TEST_CASE(check_profile)

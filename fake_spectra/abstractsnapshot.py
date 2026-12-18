@@ -272,7 +272,7 @@ class HDF5Snapshot(AbstractSnapshot):
         and the density is smoothed over them. Do not shrink the radius to (3 Volume / 4 pi)^{1/3} to match
         the cell volume: equal volume spheres do not tile space, so some of the sightline would be in no
         cell at all, and the spectra are further from those of the real mesh. Use the voronoi kernel to avoid
-        the smoothing. That also uses this length, to find the cells which may intersect a sightline.
+        the smoothing. That uses this length only as a first guess for which cells may intersect a sightline.
 
         For gadget this is the radius at which the kernel reaches zero, as stored in the snapshot.
         Arguments:

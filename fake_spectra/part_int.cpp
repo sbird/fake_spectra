@@ -18,7 +18,11 @@
 
 void ParticleInterp::compute_tau(double tau[], const double Pos[], const double Vel[], const double Dens[], const double temp[], const double h[], const long long npart)
 {
-    const NearParticles nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
+    NearParticles nearby_array;
+    if(kernel == VORONOI_MESH)
+        nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
+    else
+        nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
     const long long nlines = nearby_array.nlines();
     #pragma omp parallel for
     for(long long i = 0; i < nlines; ++i)
@@ -49,7 +53,11 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
 
 void ParticleInterp::compute_colden(double colden[], const double Pos[], const double Dens[], const double h[], const long long npart)
 {
-    const NearParticles nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
+    NearParticles nearby_array;
+    if(kernel == VORONOI_MESH)
+        nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
+    else
+        nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
     const long long nlines = nearby_array.nlines();
     #pragma omp parallel for
     for(long long i = 0; i < nlines; ++i)
