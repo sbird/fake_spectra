@@ -7,7 +7,7 @@ on:
     branches: [ '*', $default-branch ]
     tags: ['v[0-9]*']   # anything looks like a version.
   pull_request:
-    branches: [ $default-branch ]
+    branches: [ master ]
 
 jobs:
   build:
@@ -33,7 +33,23 @@ jobs:
         sudo apt install -y libgsl-dev libboost-test-dev
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-        pip install build pytest
+        # bigfile is for the MP-Gadget snapshot tests and matplotlib for the halo tests: they are skipped without them.
+        pip install build pytest bigfile matplotlib
+    # nbodykit is for the 3D flux power spectrum tests. Several of its dependencies have no wheels and are slow
+    # to compile, so install it for only one python version and keep the compiled wheels in the pip cache.
+    - name: Cache nbodykit wheels
+      if: matrix.python-version == '3.12'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: pip-nbodykit-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('.github/workflows/tests.yml') }}
+    - name: Install nbodykit
+      if: matrix.python-version == '3.12'
+      run: |
+        sudo apt-get install -y libopenmpi-dev openmpi-bin
+        pip install nbodykit
+        # The tests are skipped if this does not work, so check it here.
+        python -c "import nbodykit.lab"
     - name: Build
       run: |
         git submodule update --init --recursive
@@ -42,7 +58,7 @@ jobs:
       run:
         python3 -m pip install --user dist/fake_spectra*.whl
     - name: Python unit tests
-      run: pytest
+      run: pytest -rs
     - name: Boost unit tests
       run: make test
     - name: Store the distribution packages
