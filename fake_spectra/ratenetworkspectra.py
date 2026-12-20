@@ -95,7 +95,7 @@ class RateNetworkGas(gas_properties.GasProperties):
 
     def _get_interp(self, part_type, segment, nhi=True):
         """Get a neutral hydrogen fraction using a rate network which reads temperature and density of the gas."""
-        #expecting units of atoms/cm^3
+        #Total gas density in protons/cm^3
         density = self.get_code_rhoH(part_type, segment)
         #expecting units of 10^-10 ergs/g
         ienergy = self.absnap.get_data(part_type, "InternalEnergy", segment=segment)*self.units.UnitInternalEnergy_in_cgs/1e10
@@ -111,6 +111,9 @@ class RateNetworkGas(gas_properties.GasProperties):
 
         out = np.ones_like(density)
         ii = np.where(ldensity < np.max(self.densgrid))
+        #Everything may be above the table, for example if it is all star forming. That is handled by our callers.
+        if np.size(ii) == 0:
+            return out, np.where(ldensity >= np.max(self.densgrid)), density, ienergy
         if (np.max(self.ienergygrid) < np.max(lienergy[ii])) or (np.min(self.ienergygrid) > np.min(lienergy[ii])):
             raise ValueError("Ienergy out of range: interp %g -> %g. Present: %g -> %g" % (np.min(self.ienergygrid), np.max(self.ienergygrid), np.min(lienergy[ii]), np.max(lienergy[ii])))
         #The spline extrapolates silently below the bottom of the density grid, so check explicitly.
@@ -133,7 +136,8 @@ class RateNetworkGas(gas_properties.GasProperties):
         if np.size(ii2) > 0:
             if self.sf_neutral:
                 if self.redshift_coverage:
-                    ssnH0 = self._neutral_fraction(density[ii2], 1e4)
+                    #density is the total gas density, but the fit needs hydrogen density.
+                    ssnH0 = self._neutral_fraction(0.76*density[ii2], 1e4)
                     nH0[ii2] = ssnH0
                 else:
                     nH0[ii2] = 1.
@@ -171,15 +175,20 @@ class RateNetworkGas(gas_properties.GasProperties):
         return ienergy
 
 class RateNetworkSpectra(spectra.Spectra):
-    """Generate spectra with a neutral fraction from a rate network"""
+    """Generate spectra with a neutral fraction from a rate network.
+    hubble: Hubble parameter used to find the gas density. The default, None, uses the value from the snapshot.
+    recomb: Recombination rates to use: "V96" (the default), "B06" or "C92". See RateNetwork."""
     def __init__(self, *args, photo_factor = 1, sf_neutral=True,
             selfshield=True, temp_factor = 1, gamma_factor = 1,
-            hubble = 0.71, fbar = 0.17,
-            treecool_file = "data/TREECOOL_ep_2018p", **kwargs):
+            hubble = None, fbar = 0.17,
+            treecool_file = "data/TREECOOL_ep_2018p", recomb = "V96", **kwargs):
         kwargs["gasprop"]=RateNetworkGas
         kwargs["sf_neutral"] = sf_neutral
         kwargs["gasprop_args"] = {"photo_factor" : photo_factor,
             "selfshield" : selfshield, "temp_factor" : temp_factor,
-            "gamma_factor" : gamma_factor, "hubble" : hubble,
-            "fbar" : fbar, "treecool_file" : treecool_file}
+            "gamma_factor" : gamma_factor,
+            "fbar" : fbar, "treecool_file" : treecool_file, "recomb" : recomb}
+        #These override the values Spectra reads from the snapshot, so only pass hubble if it was set.
+        if hubble is not None:
+            kwargs["gasprop_args"]["hubble"] = hubble
         super().__init__(*args, **kwargs)

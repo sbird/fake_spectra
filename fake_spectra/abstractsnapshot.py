@@ -33,7 +33,7 @@ class AbstractSnapshot(object):
         self.hdf_to_bigfile_map = { "Coordinates" : "Position",
                                     "Velocities": "Velocity", "Masses": "Mass",
                                     "NeutralHydrogenAbundance": "NeutralHydrogenFraction",
-                                    "GFM_Metallicity": "Metallicity"
+                                    "GFM_Metallicity": "Metallicity", "GFM_Metals": "Metals"
                                   }
         #This requires python 2.7
         self.bigfile_to_hdf_map = {v : k for (k,v) in self.hdf_to_bigfile_map.items()}
@@ -91,28 +91,41 @@ class AbstractSnapshot(object):
         return self.get_header_attr("OmegaBaryon")
 
     def get_smooth_length(self, part_type, segment):
-        """Gets the smoothing length, adjusting the kernel definition to the one we use.
+        """Gets the smoothing length: the radius at which the kernel reaches zero.
         Special for HDF5, as Arepo stores something else in the SmoothingLength array.
-        The kernel is defined so that the smoothing length is 2*h.
+        This is what all versions of Gadget store, whatever the shape of the kernel. It is H in
+        Price 2011 (arxiv 1012.1885), not h: H = 2h for the cubic spline and 3h for the quintic.
+        Our kernels are defined between 0 and 1, so it needs no conversion.
         """
-        #There is a different kernel definition, as in gadget the kernel goes from 0 to 2,
-        #whereas I put it between zero and 1.
-        return self.get_data(part_type, "SmoothingLength",segment=segment)/2
+        return self.get_data(part_type, "SmoothingLength",segment=segment)
+
+    def get_mass(self, part_type, segment):
+        """Get the particle masses in code units. Gadget does not write the masses
+        if they are all the same: they are then in the header, and this returns a scalar."""
+        try:
+            return self.get_data(part_type, "Masses", segment=segment)
+        except KeyError:
+            mass = self.get_header_attr("MassTable")[part_type]
+            if mass <= 0:
+                raise
+            return mass
 
     def get_units(self):
-        """Get the base scales for the unit system."""
-        try:
-            length = self.get_header_attr("UnitLength_in_cm")
-            mass = self.get_header_attr("UnitMass_in_g")
-            vel = self.get_header_attr("UnitVelocity_in_cm_per_s")
-            units = unitsystem.UnitSystem(UnitLength_in_cm=length, UnitMass_in_g=mass, UnitVelocity_in_cm_per_s=vel)
-        except KeyError:
-            print("Warning: Using default (kpc,10^10Msun, km/s) units.")
-            units = unitsystem.UnitSystem()
-        return units
+        """Get the base scales for the unit system. Any which are not in the header use the default."""
+        scales = {}
+        missing = []
+        for name in ("UnitLength_in_cm", "UnitMass_in_g", "UnitVelocity_in_cm_per_s"):
+            try:
+                scales[name] = self.get_header_attr(name)
+            except KeyError:
+                missing.append(name)
+        if missing:
+            print("Warning: %s not in snapshot header. Using default (from kpc/h, 10^10 Msun/h, km/s)." % ", ".join(missing))
+        return unitsystem.UnitSystem(**scales)
 
     def get_peculiar_velocity(self, part_type, segment):
-        """Get the peculiar velocity in internal units. Converts out the various Gadget comoving a factors."""
+        """Get the peculiar velocity in internal units: multiply by UnitVelocity_in_cm_per_s for cm/s.
+        Converts out the various Gadget comoving a factors."""
         vel = self.get_data(part_type, "Velocities", segment = segment)
         atime = self.get_header_attr("Time")
         vel *= np.sqrt(atime)
@@ -158,29 +171,27 @@ class HDF5Snapshot(AbstractSnapshot):
     def __init__(self, num, base, comm):
         #MPI communicator
         self.comm = comm
-        self._files = sorted(self._get_all_files(num, base))
+        all_files = self._get_all_files(num, base)
+        self._files = self._get_rank_files(all_files)
         self._files.reverse()
-        self._f_handle = h5py.File(self._files[0], 'r')
-        self._handle_num = 0
+        #If there are more ranks than files, this rank has no particles.
+        #It still needs to read the header, which is the same in every file.
+        if len(self._files) > 0:
+            self._f_handle = h5py.File(self._files[0], 'r')
+            self._handle_num = 0
+        else:
+            self._f_handle = h5py.File(all_files[0], 'r')
+            self._handle_num = None
         AbstractSnapshot.__init__(self)
 
     def _get_all_files(self, num, base):
-        """Get a file descriptor from a simulation directory,
-        snapshot number and optionally file number.
+        """Get a sorted list of all the files in a snapshot.
         Input:
             num - snapshot number
-            base - simulation directory
-            file_num - file number in the snapshot"""
+            base - simulation directory, or the directory containing the snapshot files."""
         fname = base
         snap=str(num).rjust(3,'0')
-
-        if self.comm is not None:
-            rank = self.comm.Get_rank()
-            size = self.comm.Get_size()
-            new_fname = base
-        else :
-            new_fname = os.path.join(base, "snapdir_"+snap)
-
+        new_fname = os.path.join(base, "snapdir_"+snap)
         #Check for snapshot directory
         if os.path.exists(new_fname):
             fname = new_fname
@@ -188,23 +199,17 @@ class HDF5Snapshot(AbstractSnapshot):
         fnames = glob.glob(os.path.join(fname, "snap_"+snap+"*hdf5"))
         if len(fnames) == 0:
             fnames = glob.glob(os.path.join(fname, "snapshot_"+snap+"*hdf5"))
+        fnames = [fff for fff in sorted(fnames) if h5py.is_hdf5(fff)]
         if len(fnames) == 0:
             raise IOError("No files found")
-        fnames.sort()
+        return fnames
 
+    def _get_rank_files(self, fnames):
+        """Get the files which this rank should read. Each file is read by one rank,
+        and the number for each rank differs by at most one. It is zero for some if there are more ranks than files."""
         if self.comm is None:
-            return [fff for fff in fnames if h5py.is_hdf5(fff) ]
-
-        else:
-            num_files = len(fnames)
-            files_per_rank = int(num_files/size)
-            # a list if file names for each rank
-            fnames_rank = fnames[rank*files_per_rank : (rank+1)*files_per_rank]
-            #some ranks get 1 more snapshot file
-            remained = int(num_files - (files_per_rank*size))
-            if rank in range(1,remained+1):
-                fnames_rank.append(fnames[files_per_rank*size + rank-1 ])
-            return [fff for fff in fnames_rank if h5py.is_hdf5(fff) ]
+            return list(fnames)
+        return fnames[self.comm.Get_rank()::self.comm.Get_size()]
 
     def get_data(self, part_type, blockname, segment):
         """Get the data for a particular particle type.
@@ -240,6 +245,7 @@ class HDF5Snapshot(AbstractSnapshot):
         """Return the number of segments. Number of files on HDF5,
            but may be whatever in convenient for bigfile. part_type
            is not used here, it is gotten just for compatibility.
+           With MPI this is the number for this rank, which may be zero.
         """
         return len(self._files)
 
@@ -257,10 +263,18 @@ class HDF5Snapshot(AbstractSnapshot):
         """Figures out if the particles are from AREPO or GADGET
         and computes the smoothing length.
         Note the Volume array in HDF5 is comoving and this returns a comoving smoothing length
-        The SPH kernel definition used in Gadget (Price 2011: arxiv 1012.1885)
-        gives a normalisation so that rho_p = m_p / h^3
+        Our kernels are normalised so that a particle with smoothing length h
+        and density m / h^3 has mass m: see GasProperties.get_interp_rhoH.
         So the smoothing length for Arepo is Volume^{1/3}
-        For gadget the kernel is defined so that the smoothing length is 2*h.
+
+        Note that for the top hat kernel this is a sphere with 4 pi / 3 ~ 4.2 times the volume of the cell,
+        with the density reduced by the same factor to conserve mass. So about four cells overlap at each point,
+        and the density is smoothed over them. Do not shrink the radius to (3 Volume / 4 pi)^{1/3} to match
+        the cell volume: equal volume spheres do not tile space, so some of the sightline would be in no
+        cell at all, and the spectra are further from those of the real mesh. Use the voronoi kernel to avoid
+        the smoothing. That uses this length only as a first guess for which cells may intersect a sightline.
+
+        For gadget this is the radius at which the kernel reaches zero, as stored in the snapshot.
         Arguments:
             Baryon particles from a simulation
         Returns:
@@ -272,10 +286,8 @@ class HDF5Snapshot(AbstractSnapshot):
         except KeyError:
             #If we don't have a Volume array we are gadget, and
             #the SmoothingLength array is actually the smoothing length.
-            #There is a different kernel definition, as in gadget the kernel goes from 0 to 2,
-            #whereas I put it between zero and 1.
             try:
-                radius=self.get_data(part_type, "SmoothingLength",segment=segment)/2
+                radius = super().get_smooth_length(part_type, segment)
             except KeyError:
                 #Very new Arepo has Density and Masses but no volume.
                 density = self.get_data(part_type, "Density",segment=segment)
@@ -396,7 +408,9 @@ class BigFileSnapshot(AbstractSnapshot):
         except KeyError:
             kernel = 1
         #Other types are not yet supported.
-        assert kernel == 1 or kernel == 3
+        if kernel not in (1, 3):
+            raise ValueError("The snapshot used DensityKernel = %s (4 is quartic), which is not supported. "
+                             "Choose the closest with the kernel argument, eg, kernel='quintic'." % kernel)
         return kernel
 
     def get_peculiar_velocity(self, part_type, segment):

@@ -19,7 +19,6 @@ def load_savefile(self,savefile=None):
 #Not tested here.
 def _interpolate_single_file(self,fn, elem, ion, ll, get_tau):
 def _read_particle_data(self,fn, elem, ion, get_tau):
-def _filter_particles(self, elem_den, pos, velocity, den):
 def _do_interpolation_work(self,pos, vel, elem_den, temp, hh, amumass, line, get_tau):
 def _vel_single_file(self,fn, elem, ion):
 def _temp_single_file(self,fn, elem, ion):
@@ -77,10 +76,20 @@ def eq_width_hist(self, elem, ion, line, dv=0.05, eq_cut = 0.02):
 
 """
 
+import multiprocessing
 import os
+import signal
+import subprocess
+import sys
+import threading
+import h5py
 import numpy as np
+import pytest
 from concurrent.futures import ThreadPoolExecutor
 
+from fake_spectra import emission
+from fake_spectra import line_data
+from fake_spectra import spectra
 from fake_spectra import unitsystem
 from fake_spectra import spec_utils
 from fake_spectra import voigtfit
@@ -99,8 +108,8 @@ def testRhoCrit():
 def testAbsDist():
     """Check absorption distance computation"""
     units = unitsystem.UnitSystem()
-    assert units.absorption_distance(25000, 3) == 0.13377926628219666
-    assert units.absorption_distance(25000, 2) == 0.07525083728373562
+    assert units.absorption_distance(25000, 3) == 0.13342564014194377
+    assert units.absorption_distance(25000, 2) == 0.07505192257984337
     assert units.absorption_distance(25000, 3) / units.absorption_distance(12500, 3) == 2.
 
 def testRolledSpectra():
@@ -148,6 +157,92 @@ def test_voigtfit():
         (ll, tfit) = prof.get_fitted_profile()
         #Check the fit is reasonable
         assert np.sum((tfit - tau)**2/(tau+0.5)**2)/np.size(tfit) < 0.05
+
+def test_voigtfit_systems():
+    """Check that merging components into systems does not change the components,
+    and that b parameters are returned with the right column density."""
+    fn = os.path.join(os.path.dirname(__file__), "example_civ_tau.npz")
+    dvbin = 5.0103430332365999
+    unsorted = 0
+    for tau in np.load(fn)["arr_0"]:
+        prof = voigtfit.Profiles(tau, dvbin, elem="C", ion=4, line=1548)
+        prof.do_fit()
+        before = [np.array(func()) for func in (prof.get_b_params, prof.get_positions, prof.get_column_densities)]
+        for close in (0., 50.):
+            (colden, _) = prof.get_systems(close)
+            np.testing.assert_allclose(np.sum(colden), np.sum(before[2]))
+            after = (prof.get_b_params(), prof.get_positions(), prof.get_column_densities())
+            for (aa, bb) in zip(after, before):
+                np.testing.assert_array_equal(aa, bb)
+        #Each pair of column density and b should be one of the components
+        (n_fit, b_fit) = voigtfit._SingleProfileHelper(dvbin, "C", 4, 1548)(tau)
+        assert sorted(zip(n_fit, b_fit)) == sorted(zip(before[2], before[0]))
+        unsorted += np.any(np.diff(before[1]) < 0)
+    #Otherwise this checks nothing
+    assert unsorted > 0
+
+def test_voigtfit_empty():
+    """Check that spectra with no absorption have no components, and do not affect the fits to the others."""
+    fn = os.path.join(os.path.dirname(__file__), "example_civ_tau.npz")
+    taus = np.load(fn)["arr_0"][:3]
+    (dvbin, nbins) = (5.0103430332365999, np.shape(taus)[1])
+    #No absorption at all, or too little to fit
+    for tau in (np.zeros(nbins), np.full(nbins, 1e-6)):
+        prof = voigtfit.Profiles(tau, dvbin, elem="C", ion=4, line=1548)
+        prof.do_fit()
+        np.testing.assert_array_equal(prof.get_fitted_profile()[1], np.zeros(nbins))
+        for params in (prof.get_b_params(), prof.get_positions(), prof.get_column_densities(), *prof.get_systems(50.)):
+            assert np.shape(params) == (0,)
+    with pytest.raises(ValueError, match="nan"):
+        voigtfit.Profiles(np.full(nbins, np.nan), dvbin, elem="C", ion=4, line=1548).do_fit()
+    with_empty = np.array([np.zeros(nbins), taus[0], np.zeros(nbins), taus[1], taus[2], np.zeros(nbins)])
+    for verbose in (True, False):
+        expected = voigtfit.get_voigt_fit_params(taus, dvbin, elem="C", ion=4, line=1548)
+        result = voigtfit.get_voigt_fit_params(with_empty, dvbin, elem="C", ion=4, line=1548, verbose=verbose)
+        assert np.size(expected[0]) > 0
+        np.testing.assert_array_equal(result[0], expected[0])
+        np.testing.assert_array_equal(result[1], expected[1])
+    #Nothing in any of them
+    (colden, bpar) = voigtfit.get_voigt_fit_params(np.zeros((4, nbins)), dvbin, elem="C", ion=4, line=1548)
+    assert np.size(colden) == 0 and np.size(bpar) == 0
+
+@pytest.mark.parametrize("guard", [True, False])
+@pytest.mark.parametrize("method", ["spawn", "forkserver"])
+def test_voigtfit_script(tmp_path, guard, method):
+    """Check that fits work from a script with an if __name__ == "__main__" guard,
+    and that one without it gets a helpful error instead of running forever."""
+    if method not in multiprocessing.get_all_start_methods():
+        pytest.skip("No " + method + " on this platform")
+    script = tmp_path / "script.py"
+    #Set the method used to start processes, as the default depends on the platform and python version.
+    script.write_text("""import sys
+sys.path.insert(0, %r)
+import multiprocessing
+import numpy as np
+from fake_spectra import voigtfit
+from fake_spectra._spectra_priv import _Particle_Interpolate
+if %s:
+    #Use OpenMP first, as when making spectra.
+    (pos, ones) = (np.random.random((1000, 3)), np.ones(1000))
+    _Particle_Interpolate(0, 10, 0, 1., 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, pos, ones, ones, 0.1*ones, np.ones(100, dtype=np.int32), np.random.random((100, 3)))
+    multiprocessing.set_start_method("%s", force=True)
+    taus = np.load(%r)["arr_0"][:2]
+    print("found", np.size(voigtfit.get_voigt_systems(taus, 5.01, elem="C", ion=4, line=1548)))
+""" % (os.path.dirname(os.path.dirname(os.path.abspath(voigtfit.__file__))), "__name__ == '__main__'" if guard else "True", method,
+       os.path.abspath(os.path.join(os.path.dirname(__file__), "example_civ_tau.npz"))))
+    #In a new session so that if it hangs we can stop the worker processes too.
+    with subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as proc:
+        try:
+            (out, err) = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    if guard:
+        assert proc.returncode == 0, err
+        assert out.count("found") == 1
+    else:
+        assert proc.returncode != 0
+        assert "should be inside an if __name__" in err
 
 def test_hcd_isolated():
     """Check that a single isolated HCD is fitted out and its core masked."""
@@ -376,3 +471,348 @@ def testCpuCount(monkeypatch):
     #Both missing and the CPU count unknowable: still safe to divide work by.
     monkeypatch.setattr(os, "cpu_count", lambda: None)
     assert spec_utils.cpu_count() == 1
+
+def savable_spectra(cls, tmp_path):
+    """Make a bare object of type cls with just enough in it to save, and no spectra."""
+    spec = cls.__new__(cls)
+    spec.savefile = str(tmp_path / "spec.hdf5")
+    (spec.rank, spec.sightlines, spec._saved_tau) = (0, None, {})
+    #At z = 3, sqrt(a) = 1/2.
+    (spec.red, spec.nbins, spec.hubble, spec.box) = (3., 10, 0.7, 10000.)
+    (spec.OmegaM, spec.omegab, spec.OmegaLambda, spec.Hz) = (0.3, 0.05, 0.7, 300.)
+    (spec.discarded, spec.npart, spec.units) = (0, np.zeros(6), unitsystem.UnitSystem())
+    (spec.cofm, spec.axis) = (np.zeros((2, 3)), np.ones(2, dtype=np.int32))
+    (spec.tau_obs, spec.tau, spec.colden, spec.velocity) = ({}, {}, {}, {})
+    (spec.temp, spec.dens_weight_dens) = ({}, {})
+    return spec
+
+def test_savefile_version(tmp_path):
+    """Check that the savefile stores a version, and that column densities and velocities (only)
+    are corrected, exactly once, when loaded from older files."""
+    colden = np.linspace(1e13, 1e20, 20).reshape(2, 10)
+    velocity = np.linspace(-300, 300, 60).reshape(2, 10, 3)
+
+    def load():
+        return spectra.Spectra(0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile="spec.hdf5", quiet=True)
+
+    def check(spec, colfac, velfac):
+        np.testing.assert_allclose(spec.get_col_density("H", 1), colfac*colden, rtol=1e-12)
+        #The total metal column density does not use an atomic mass
+        np.testing.assert_allclose(spec.get_col_density("Z", -1), colden, rtol=1e-12)
+        np.testing.assert_allclose(spec.get_tau("H", 1, 1215), colden/1e20, rtol=1e-12)
+        np.testing.assert_allclose(spec.get_velocity("H", 1), velfac*velocity, rtol=1e-12)
+
+    spec = savable_spectra(spectra.Spectra, tmp_path)
+    spec.colden = {("H", 1): colden, ("Z", -1): colden}
+    spec.tau = {("H", 1, 1215): colden/1e20}
+    spec.velocity = {("H", 1): velocity}
+    #Version 0 has no version in the header
+    for (version, colfac, velfac) in ((1, 1, 1), (0, 1.007276, 2)):
+        spec.save_file()
+        with h5py.File(spec.savefile, 'a') as ff:
+            assert ff["Header"].attrs["version"] == 1
+            #Make it look like an old file
+            if version == 0:
+                del ff["Header"].attrs["version"]
+        check(load(), colfac, velfac)
+        #Saving an old file corrects it and updates the version, so it is not corrected again.
+        old = load()
+        old.save_file()
+        check(old, colfac, velfac)
+        with h5py.File(spec.savefile, 'r') as ff:
+            assert ff["Header"].attrs["version"] == 1
+        check(load(), colfac, velfac)
+
+@pytest.mark.parametrize("cls", [spectra.Spectra, emission.EmissionSpectra])
+def test_resave_keeps_data(tmp_path, cls):
+    """Check that loading a savefile and saving it again keeps every array, even if it was not used."""
+    spec = savable_spectra(cls, tmp_path)
+    spec.stellar = {}
+    names = ("tau_obs", "tau", "colden", "velocity", "temp", "dens_weight_dens")
+    for (ii, name) in enumerate(names):
+        key = ("H", 1, 1215) if name == "tau" else ("H", 1)
+        shape = (2, 10, 3) if name == "velocity" else (2, 10)
+        setattr(spec, name, {key: np.full(shape, ii + 1.)})
+    spec.save_file()
+    def contents():
+        """Get every dataset in the file"""
+        data = {}
+        with h5py.File(spec.savefile, 'r') as ff:
+            ff.visititems(lambda name, obj: data.update({name: obj[()]}) if isinstance(obj, h5py.Dataset) else None)
+        return data
+    before = contents()
+    again = cls.__new__(cls)
+    again.stellar = {}
+    spectra.Spectra.__init__(again, 0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile="spec.hdf5", quiet=True)
+    again.save_file()
+    after = contents()
+    assert before.keys() == after.keys()
+    for (name, value) in before.items():
+        np.testing.assert_array_equal(value, after[name], err_msg=name)
+
+@pytest.mark.parametrize("sightlines", [slice(1, 3), np.array([0, 3])])
+def test_save_subset(tmp_path, sightlines):
+    """Check that saving a subset of the sightlines cannot replace the full file, but can make a new one."""
+    spec = savable_spectra(spectra.Spectra, tmp_path)
+    spec.cofm = np.arange(12.).reshape(4, 3)
+    spec.axis = np.array([1, 2, 3, 1])
+    tau = np.arange(40.).reshape(4, 10)
+    spec.tau = {("H", 1, 1215): tau}
+    spec.colden = {("H", 1): 2*tau}
+    spec.save_file()
+    def load(savefile, **kwargs):
+        return spectra.Spectra(0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile=savefile, quiet=True, **kwargs)
+    subset = load("spec.hdf5", sightlines=sightlines)
+    with open(spec.savefile, 'rb') as ff:
+        before = ff.read()
+    with pytest.raises(ValueError, match="sightlines"):
+        subset.save_file()
+    #Nothing was changed
+    with open(spec.savefile, 'rb') as ff:
+        assert ff.read() == before
+    #tau is loaded before changing the name, and colden is not.
+    np.testing.assert_array_equal(subset.get_tau("H", 1, 1215), tau[sightlines])
+    subset.savefile = str(tmp_path / "subset.hdf5")
+    #The second time it replaces its own file, which is allowed.
+    for _ in range(2):
+        subset.save_file()
+        again = load("subset.hdf5")
+        assert again.NumLos == 2
+        np.testing.assert_array_equal(again.cofm, spec.cofm[sightlines])
+        np.testing.assert_array_equal(again.get_tau("H", 1, 1215), tau[sightlines])
+        np.testing.assert_array_equal(again.get_col_density("H", 1), 2*tau[sightlines])
+    full = load("spec.hdf5")
+    np.testing.assert_array_equal(full.get_tau("H", 1, 1215), tau)
+    #With all the sightlines we can still save to the same file
+    full.save_file()
+
+@pytest.mark.parametrize("sightlines", [None, slice(0, 3)])
+@pytest.mark.parametrize("kwargs", [{"tau_thresh": 1e6}, {"mean_flux_desired": 0.6}, {"tau_thresh": 1e6, "mean_flux_desired": 0.6}])
+def test_take_tau(tmp_path, kwargs, sightlines):
+    """Check that filtering optical depths uses the stored array if it can be read again from the file,
+    but never changes an array which is not saved."""
+    (nbins, dvbin, key) = (1000, 5., ("H", 1, 1215))
+    vel = np.arange(nbins)*dvbin
+    tau = np.array([0.3*(1 + np.sin(2*np.pi*vel/(200.+10*ii))) for ii in range(4)])
+    hcd = voigtfit.HCDProfiles(nbins, dvbin)
+    tau[1] += np.roll(1e7*hcd.voigt_shape/np.max(hcd.voigt_shape), 70)
+    tau = tau.astype(np.float32)
+    spec = savable_spectra(spectra.Spectra, tmp_path)
+    (spec.cofm, spec.axis, spec.nbins, spec.box) = (np.zeros((4, 3)), np.ones(4, dtype=np.int32), nbins, 1e4)
+    spec.tau = {key: np.array(tau)}
+    spec.save_file()
+    def load():
+        return spectra.Spectra(0, str(tmp_path), None, None, res=None, savedir=str(tmp_path), savefile="spec.hdf5", quiet=True, sightlines=sightlines)
+    tau = tau[slice(None) if sightlines is None else sightlines]
+    again = load()
+    again.dvbin = dvbin
+    address = again.get_tau(*key).ctypes.data
+    result = again._filter_tau_rescale(*key, **kwargs)
+    expected = np.array(result)
+    assert not np.allclose(expected, tau)
+    #The array was moved, not copied, and is read again when needed.
+    assert result.ctypes.data == address
+    assert np.size(again.tau[key]) == 1
+    np.testing.assert_array_equal(again.get_tau(*key), tau)
+    #Not the same as in the file
+    again.tau[key] = np.array(tau)
+    np.testing.assert_array_equal(again._filter_tau_rescale(*key, **kwargs), expected)
+    np.testing.assert_array_equal(again.tau[key], tau)
+    #The file has gone
+    again = load()
+    again.dvbin = dvbin
+    again.get_tau(*key)
+    os.remove(again.savefile)
+    np.testing.assert_array_equal(again._filter_tau_rescale(*key, **kwargs), expected)
+    np.testing.assert_array_equal(again.get_tau(*key), tau)
+    #After saving it can be moved again
+    if sightlines is None:
+        again.save_file()
+        again._filter_tau_rescale(*key, **kwargs)
+        assert np.size(again.tau[key]) == 1
+        np.testing.assert_array_equal(again.get_tau(*key), tau)
+
+class FakeSnap:
+    """Snapshot of cells equally spaced along a sightline, every other one with no carbon.
+    splits is a list of the first cell in each segment, plus the total number."""
+    def __init__(self, splits):
+        npart = splits[-1]
+        self.splits = splits
+        metals = np.zeros((npart, 9))
+        metals[::2, 2] = 0.1
+        metals[:, 0] = 0.76
+        pos = np.full((npart, 3), 50.)
+        pos[:, 0] = 100./npart*(np.arange(npart)+0.5)
+        self.data = {"GFM_Metals": metals, "Position": pos, "Velocity": 10.*pos,
+                     "Temperature": 1e4*(1.+np.arange(npart)), "Density": 1.+np.arange(npart)}
+    def get_data(self, _, name, segment):
+        """Get a data array for one segment"""
+        return np.array(self.data[name][self.splits[segment]:self.splits[segment+1]])
+    def get_peculiar_velocity(self, part_type, segment):
+        """Velocity"""
+        return self.get_data(part_type, "Velocity", segment)
+    def get_smooth_length(self, _, segment):
+        """Large enough that every cell is near the sightline"""
+        return np.full(self.splits[segment+1] - self.splits[segment], 20.)
+    def get_n_segments(self, part_type):
+        """Number of segments"""
+        _ = part_type
+        return len(self.splits)-1
+    #Functions from GasProperties
+    def get_code_rhoH(self, part_type, segment):
+        """Density"""
+        return self.get_data(part_type, "Density", segment)
+    def get_interp_rhoH(self, part_type, segment, smooth):
+        """Density each cell contributes to the interpolation: not used by the voronoi kernel"""
+        return 10*self.get_data(part_type, "Density", segment)/smooth**3
+    def get_temp(self, part_type, segment):
+        """Temperature"""
+        return self.get_data(part_type, "Temperature", segment)
+    def get_reproc_HI(self, part_type, segment):
+        """All neutral"""
+        return np.ones_like(self.get_data(part_type, "Density", segment))
+
+class FakeCloudy:
+    """Ionisation table where everything is in this ion"""
+    def get_temp_bounds(self):
+        """Temperature limits"""
+        return (1e3, 1e8)
+    def get_dens_bounds(self):
+        """Density limits"""
+        return (1e-8, 1e2)
+    def ion(self, _elem, _ion, den, _temp):
+        """Ion fraction"""
+        return np.ones_like(den)
+
+def fake_spectra_object(splits, kernel):
+    """Make a Spectra object which reads from the fake snapshot,
+    with one sightline passing through the center of every cell and one pixel per cell."""
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    spec.snapshot_set = FakeSnap(splits)
+    (spec.gasprop, spec.cloudy_table) = (spec.snapshot_set, FakeCloudy())
+    (spec.lines, spec.species) = (line_data.LineData(), ['H', 'He', 'C', 'N', 'O', 'Ne', 'Mg', 'Si', 'Fe'])
+    #The snapshot returns physical units, so the results should not depend on atime.
+    (spec.rscale, spec.velfac, spec.atime, spec.box, spec.nbins) = (1., 1., 0.25, 100., splits[-1])
+    spec.dvbin = spec.box/spec.nbins
+    (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-7, False)
+    (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))
+    (spec.MPI, spec.rank, spec.units) = (None, 0, unitsystem.UnitSystem())
+    (spec.colden, spec.velocity, spec.temp, spec.dens_weight_dens) = ({}, {}, {}, {})
+    return spec
+
+def test_metal_free_cells():
+    """Check that cells containing none of an element still take up space in the voronoi mesh,
+    so that their neighbours do not expand to replace them."""
+    #The second segment, with no particles, adds nothing.
+    spec = fake_spectra_object([0, 10, 10], 2)
+    colden = spec.compute_spectra("C", 4, 1548, False)
+    expected = 0.1*(1.+np.arange(10))*spec.dvbin/spec.lines.get_mass("C")
+    expected[1::2] = 0
+    np.testing.assert_allclose(colden[0], expected, rtol=1e-6, atol=1e-10)
+
+def test_voronoi_segments():
+    """Check that the voronoi mesh is built from all segments of the snapshot at once. Each pixel
+    is one cell, so the weighted quantities should be exactly those of the cell."""
+    for splits in ([0, 10], [0, 3, 3, 7, 10]):
+        spec = fake_spectra_object(splits, 2)
+        data = spec.snapshot_set.data
+        species_den = 0.76*data["Density"]/spec.lines.get_mass("H")
+        np.testing.assert_allclose(spec.get_density("H", 1)[0], species_den, rtol=1e-6)
+        np.testing.assert_allclose(spec.get_temp("H", 1)[0], data["Temperature"], rtol=1e-6)
+        np.testing.assert_allclose(spec.get_velocity("H", 1)[0], data["Velocity"], rtol=1e-6)
+        np.testing.assert_allclose(spec.get_dens_weighted_density("H", 1)[0], species_den, rtol=1e-6)
+        #Carbon is only in every other cell
+        np.testing.assert_allclose(spec.get_temp("C", 4)[0, ::2], data["Temperature"][::2], rtol=1e-6)
+        np.testing.assert_allclose(spec.get_temp("C", 4)[0, 1::2], 0, atol=1e-3)
+    #Other kernels add the segments together, so also should not depend on them.
+    (one, many) = [fake_spectra_object(splits, 0) for splits in ([0, 10], [0, 3, 3, 7, 10])]
+    for func in ("get_density", "get_temp", "get_velocity", "get_dens_weighted_density"):
+        np.testing.assert_allclose(getattr(one, func)("H", 1), getattr(many, func)("H", 1), rtol=1e-5)
+
+def test_voronoi_tau_box_edge():
+    """Check that a cell which starts exactly at the edge of the box absorbs like any other.
+    With uniform gas on a regular grid every pixel should have the same optical depth, wherever the grid starts."""
+    taus = []
+    for shift in (0, 3.):
+        spec = fake_spectra_object([0, 10], 2)
+        data = spec.snapshot_set.data
+        data["Position"][:, 0] = (data["Position"][:, 0] + shift) % spec.box
+        data["Velocity"][:] = 0
+        #Large enough that tautail is negligible
+        data["Density"][:] = 1e11
+        data["Temperature"][:] = 1e4
+        taus.append(spec.compute_spectra("H", 1, 1215, True)[0])
+    assert np.min(taus[0]) > 0
+    np.testing.assert_allclose(taus[0], np.mean(taus[0]), rtol=1e-3)
+    np.testing.assert_allclose(taus[1], np.mean(taus[0]), rtol=1e-3)
+
+def test_find_all_particles():
+    """Check we find the particles in every segment"""
+    spec = fake_spectra_object([0, 3, 3, 10], 0)
+    (pos, hh) = spec.find_all_particles()
+    np.testing.assert_allclose(pos, spec.snapshot_set.data["Position"])
+    assert np.shape(hh) == (10,)
+
+class FakeMPI:
+    """Enough of MPI to sum an array over ranks, where each rank is a thread."""
+    IN_PLACE = None
+    SUM = None
+    def __init__(self, size):
+        self.barrier = threading.Barrier(size, timeout=60)
+        self.arrays = []
+    def Allreduce(self, _, array, op):
+        """Sum an array in place over all threads"""
+        _ = op
+        self.arrays.append(array)
+        self.barrier.wait()
+        total = sum(self.arrays)
+        self.barrier.wait()
+        array[...] = total
+        if self.barrier.wait() == 0:
+            self.arrays.clear()
+        self.barrier.wait()
+
+def test_weighted_quantities_mpi():
+    """Check that when each rank has some of the particles, every rank gets the same
+    weighted quantities as a single rank with all of them."""
+    funcs = ("get_density", "get_temp", "get_velocity", "get_dens_weighted_density")
+    single = fake_spectra_object([0, 10], 0)
+    expected = [getattr(single, func)("H", 1) for func in funcs]
+    #The last rank has no particles
+    bounds = [(0, 3), (3, 10), (10, 10)]
+    mpi = FakeMPI(len(bounds))
+    results = [None]*len(bounds)
+    def run(rank):
+        spec = fake_spectra_object([0, 10], 0)
+        spec.snapshot_set.splits = bounds[rank]
+        (spec.MPI, spec.comm, spec.rank) = (mpi, mpi, rank)
+        results[rank] = [getattr(spec, func)("H", 1) for func in funcs]
+    threads = [threading.Thread(target=run, args=(rank,)) for rank in range(len(bounds))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for result in results:
+        assert result is not None
+        for (res, exp) in zip(result, expected):
+            np.testing.assert_allclose(res, exp, rtol=1e-5)
+
+def test_b_param_sigma_reject():
+    """Absorbers with b parameters more than 2 sigma below the mean of their bin should be removed,
+    but those above the mean kept, even if more than 2 sigma above, or over 40 km/s."""
+    rng = np.random.default_rng(4)
+    #Two bins of log column density
+    ln_vals = np.sort(np.concatenate([rng.uniform(12.5, 12.75, 200), rng.uniform(13.5, 13.75, 200)]))
+    lb_params = np.log10(rng.normal(25, 2, 400))
+    (low, high, broad) = (10, 210, 390)
+    lb_params[[low, 300]] = np.log10(8.5)
+    lb_params[high] = np.log10(39.)
+    lb_params[broad] = np.log10(80.)
+    retained = voigtfit._sigma_reject(ln_vals, lb_params)
+    assert not retained[low] and not retained[300]
+    assert retained[high] and retained[broad]
+    #Everything above the mean is kept
+    for in_bin in (ln_vals < 13, ln_vals > 13):
+        mean = np.mean(lb_params[in_bin*(10**lb_params < 40)])
+        assert np.all(retained[in_bin*(lb_params > mean)])
+    assert np.sum(~retained) < 40

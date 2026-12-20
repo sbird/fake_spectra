@@ -22,6 +22,7 @@ from __future__ import print_function
 import os
 from os import path
 import shutil
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import h5py
@@ -43,15 +44,29 @@ def _get_cloudy_table(red, cdir=None):
         return convert_cloudy.CloudyTable(red)
     return convert_cloudy.CloudyTable(red, cdir)
 
+#Version of the savefile format, stored in the file header.
+#Version 0: files with no version in the header. Number densities were computed using atomic
+#           weights in amu as though they were in units of the proton mass, and so are 0.7% low.
+#           Velocities are too low by sqrt(a), because the conversion to peculiar velocity was done twice.
+#           Column densities and velocities are corrected when they are loaded.
+#Version 1: first version to be stored. Number densities use the correct atomic masses
+#           and velocities are physical peculiar velocities. The unit system is in the header.
+SAVEFILE_VERSION = 1
+#The attributes of UnitSystem which define it, stored in the savefile header.
+UNIT_NAMES = ("UnitLength_in_cm", "UnitMass_in_g", "UnitVelocity_in_cm_per_s")
+
 class Spectra:
     """Class to interpolate particle densities along a line of sight and calculate their absorption
         Arguments:
             num - Snapshot number
             base - Name of base directory for snapshot
             cofm - table of los positions, as [n, 3] shape array. Can be None if reloading from a savefile.
+                   The box is periodic, so positions outside it are the same as those one box length away.
             axis - axis along which to put the sightline. Can be None if reloading from a savefile.
         Optional arguments:
-            res - Pixel width of the spectrum in km/s
+            nbins - Number of pixels in each spectrum. If set, res is not used when making new spectra.
+            res - Pixel width of the spectrum in km/s. If neither this nor nbins is set, new spectra use 1 km/s.
+                  If loading from a savefile, the pixel width is that of the file, and if this is set it must match.
             spec_res - Resolution of the simulated spectrograph in km/s. Note this is not the pixel width.
                        Spectra will be convolved with a Gaussian of this rms on loading from disc.
             cdir - Directory containing cloudy tables.
@@ -59,7 +74,9 @@ class Spectra:
             savedir - Directory of file to save spectra to.
             reload_file - if true, ignore save spectra and regenerate from the snapshot.
             load_halo - Whether to load the halo catalogue
-            units - If not None, UnitSystem instance which overrides the default units read from the simulation.
+            units - If not None, UnitSystem instance which overrides the units read from the simulation.
+                    If None, use the units in the snapshot header, or kpc/h, 10^10 M_sun/h and km/s if it has none.
+                    The units are stored in the savefile, so are not needed when reloading from it.
             sf_neutral - bug fix for certain Gadget versions. See gas_properties.py
             quiet - Whether to output debug messages
             load_snapshot - Does nothing, preserved for backwards compatibility
@@ -69,10 +86,15 @@ class Spectra:
                       Default is gas_properties.GasProperties which reads both of these from the particle output.
             gasprop_args - Dictionary of extra arguments to be fed to gasprop, if gasprop is not the default.
             kernel - Interpolation method to use. The default is to select the method based on the type of simulation:
-                     this will use a Voronoi mesh build if we are Arepo and an SPH kernel for Gadget.
+                     this will use a top hat kernel if we are Arepo and an SPH kernel for Gadget.
                      Other options are "voronoi" which forces the Voronoi kernel, "tophat" which forces a flat tophat
                      kernel (a good back up for large Arepo simulations) "quintic" for a quintic SPh kernel as used in modern SPH
                      and "cubic" or "sph" for an old-school cubic SPH kernel.
+                     HDF5 snapshots do not say which SPH kernel they used, and we assume it is cubic:
+                     set "quintic" for a Gadget-3 compiled with QUINTIC_KERNEL.
+                     Note "tophat" smooths the gas over about four neighbouring cells, which suppresses small-scale
+                     structure in the spectra, even after rescaling to the mean flux. "voronoi" does not, but it
+                     loads all snapshot segments at once, so needs more memory, and raises an error with more than one MPI rank.
             use_external_Hz - user provided value for H(z) [km/s/Mpc] to be used
                      when converting comoving to velocity units.
                      If not proviced, will assume flat LCDM and compute it.
@@ -81,8 +103,9 @@ class Spectra:
                      read from disc, so a large file can be used without the memory to hold
                      all of it. Everything per-sightline (cofm, axis, NumLos, and the lazily
                      loaded optical depths and column densities) refers to the subset.
+                     To save the subset, first change self.savefile: save_file will not replace the full file.
     """
-    def __init__(self, num, base, cofm, axis, MPI=None, nbins=None, res=1., cdir=None, savefile="spectra.hdf5",
+    def __init__(self, num, base, cofm, axis, MPI=None, nbins=None, res=None, cdir=None, savefile="spectra.hdf5",
                  savedir=None, reload_file=False, spec_res = 0,load_halo=False, units=None, sf_neutral=True, turn_off_selfshield=False,
                  quiet=False, load_snapshot=True, gasprop=None, gasprop_args=None, kernel=None, use_external_Hz=None,
                  sightlines=None):
@@ -101,14 +124,13 @@ class Spectra:
             self.comm = None
             self.rank = 0
             self.size = 1
-        #Create the unit system
-        if units is not None:
-            self.units = units
-        else:
-            self.units = unitsystem.UnitSystem()
+        #The unit system. If None, this is set from the snapshot or savefile below.
+        self.units = units
         #Empty dictionary to add results to
         self.tau_obs = {}
         self.tau = {}
+        #Weak references to the arrays in self.tau which are the same as those in self.loadfile. See _take_tau.
+        self._saved_tau = {}
         self.sfr = {}
         self.vel_widths = {}
         self.absorber_width = {}
@@ -116,15 +138,10 @@ class Spectra:
         self.velocity = {}
         self.temp = {}
         self.dens_weight_dens = {}
-        #A cache of the indices of particles near sightlines.
-        self.part_ind = {}
         #The sightlines to read from the savefile, None for all of them.
         if sightlines is not None and reload_file:
             raise ValueError("sightlines selects a subset of a savefile, so it cannot be used with reload_file")
         self.sightlines = sightlines
-        #This variable should be set to true once the sightlines are fixed, and the cache can be used.
-        self.cofm_final = False
-        self.num_important = {}
 
         self.discarded=0
         self.npart=0
@@ -142,6 +159,7 @@ class Spectra:
         self.minwidth = 500.
         #Stopping criterion for optical depth: if a particle is adding less
         #than this to a pixel, stop the integration.
+        #For metal lines a value 1000 times smaller than this is used: see _do_interpolation_work.
         self.tautail = 1e-7
         try:
             self.snapshot_set = absn.AbstractSnapshotFactory(num, base, comm=self.comm)
@@ -160,7 +178,7 @@ class Spectra:
             elif kernel == "sph":
                 self.kernel_int = 1
             else:
-                raise ValueError("Unrecognised kernel %d" % kernel)
+                raise ValueError("Unrecognised kernel: %s. Supported are voronoi, tophat, quintic, cubic and sph." % kernel)
         except IOError:
             pass
         if savedir is None:
@@ -198,12 +216,9 @@ class Spectra:
             self.OmegaLambda = self.snapshot_set.get_header_attr("OmegaLambda")
             #Calculate omega_baryon (approximately only for HDF5)
             self.omegab = self.snapshot_set.get_omega_baryon()
-            #Get the unit system.
-            try:
+            #Get the unit system, unless the user chose one.
+            if self.units is None:
                 self.units = self.snapshot_set.get_units()
-            except KeyError:
-                if not quiet:
-                    print('No units found. Using kpc/kms/10^10Msun by default')
             #user defined Hubble parameter at the relevant redshift [km/s/Mpc]
             if use_external_Hz:
                 self.Hz=use_external_Hz
@@ -229,14 +244,11 @@ class Spectra:
         self.NumLos = np.size(self.axis)
         # specify pixel width and number of pixels in spectra
         if reload_file:
-            # if reloading from snapshot, pixel width must have been defined
-            if res is None:
-                if nbins is not None:
-                    self.nbins = nbins
-                    res = self.vmax/(1.*nbins)
-                else:
-                    raise ValueError('pixel width (res) not provided')
-            if nbins is None:
+            if nbins is not None:
+                self.nbins = nbins
+            else:
+                if res is None:
+                    res = 1.
                 # nbins must be an integer
                 self.nbins=int(self.vmax/res)
             # velocity bin size (kms^-1)
@@ -283,16 +295,15 @@ class Spectra:
         Saves spectra to a file, because they are slow to generate.
         File is by default to be $snap_dir/snapdir_$snapnum/spectra.hdf5.
         Rank = 0 saves the full spectra.
+        If we loaded only some of the sightlines in a file, we cannot save to that file, as the others would be lost.
+        Change self.savefile to save them to a new file.
         """
+        if self.sightlines is not None and path.realpath(self.savefile) == path.realpath(self.loadfile):
+            raise ValueError("Only some of the sightlines were loaded from "+self.savefile+", so saving would lose the others. "
+                             "Set savefile to a different path to save only these sightlines.")
         if self.rank == 0:
             #We should make sure we have loaded all lazy-loaded things first.
-            self._load_all_multihash(self.tau_obs, "tau_obs")
-            self._load_all_multihash(self.tau, "tau")
-            self._load_all_multihash(self.colden, "colden")
-            try:
-                self._load_all_multihash(self.velocity, "velocity")
-            except IOError:
-                pass
+            self._load_all_saved()
             #Make sure the directory exists
             if not path.exists(path.dirname(self.savefile)):
                 os.mkdir(path.dirname(self.savefile))
@@ -304,10 +315,16 @@ class Spectra:
             except IOError as io:
                 raise IOError("Could not open ", self.savefile, " for writing") from io
             self._save_file(f)
+            #Everything can now be read again from the new file. If it has only some of the sightlines
+            #in loadfile, self.sightlines is not right for it, so continue to use loadfile.
+            if self.sightlines is None:
+                self.loadfile = self.savefile
+                self._saved_tau = {key: weakref.ref(tau) for (key, tau) in self.tau.items()}
 
     def _save_file(self, f):
         """Saves to an open file handle, so it can be called by child classes which may want to save extra data."""
         grp = f.create_group("Header")
+        grp.attrs["version"] = SAVEFILE_VERSION
         grp.attrs["redshift"] = self.red
         grp.attrs["nbins"] = self.nbins
         grp.attrs["hubble"] = self.hubble
@@ -318,6 +335,8 @@ class Spectra:
         grp.attrs["discarded"] = self.discarded
         grp.attrs["npart"] = self.npart
         grp.attrs["Hz"] = self.Hz
+        for name in UNIT_NAMES:
+            grp.attrs[name] = getattr(self.units, name)
         grp = f.create_group("spectra")
         grp["cofm"] = self.cofm
         grp["axis"] = self.axis
@@ -336,14 +355,24 @@ class Spectra:
         #Temperature
         grp_grid = f.create_group("temperature")
         self._save_multihash(self.temp, grp_grid)
-        #Number of particles important for each spectrum
-        grp_grid = f.create_group("num_important")
-        self._save_multihash(self.num_important, grp_grid)
+        #This was never filled, but older versions need it to load the file.
+        f.create_group("num_important")
         #Density weighted density for each spectrum:
         #see get_dens_weighted_density for a description of what this is.
         grp_grid = f.create_group("density_weight_density")
         self._save_multihash(self.dens_weight_dens, grp_grid)
         f.close()
+
+    def _load_all_saved(self):
+        """Load every lazy-loaded array written by _save_file. This must be done before replacing the
+        savefile, or the placeholders will be saved instead of the data. Any error is deliberately not
+        caught, so that we never replace a savefile we could not read."""
+        self._load_all_multihash(self.tau_obs, "tau_obs")
+        self._load_all_multihash(self.tau, "tau")
+        self._load_all_multihash(self.colden, "colden")
+        self._load_all_multihash(self.velocity, "velocity")
+        self._load_all_multihash(self.temp, "temperature")
+        self._load_all_multihash(self.dens_weight_dens, "density_weight_density")
 
     def _load_all_multihash(self, array, array_name):
         """Do all allowed lazy-loading for an array.
@@ -386,15 +415,24 @@ class Spectra:
         #First check it was not already loaded
         if np.size(array[key]) > 1:
             return
-        #If not, load it.
-        f = h5py.File(self.savefile, 'r')
+        #If not, load it. Note savefile may have been changed, to save to a new file.
+        f = h5py.File(self.loadfile, 'r')
         if np.size(key) == 2:
             array[key] = self._load_sightlines(f[array_name][str(key[0])][str(key[1])])
         elif np.size(key) == 3:
             array[key] = self._load_sightlines(f[array_name][str(key[0])][str(key[1])][str(key[2])])
         else:
             raise ValueError("Not supported")
+        #Correct arrays from old files, which have no version. See SAVEFILE_VERSION.
+        version = f["Header"].attrs.get("version", 0)
+        #The total metal column, "Z", does not use an atomic mass and so was always correct.
+        if array_name == "colden" and key[0] != "Z" and version < 1:
+            array[key] = array[key] * line_data.PROTON_MASS_AMU
+        if array_name == "velocity" and version < 1:
+            array[key] = array[key] / np.sqrt(self.atime)
         f.close()
+        if array_name == "tau":
+            self._saved_tau[key] = weakref.ref(array[key])
 
     def add_noise(self, snr, flux, spec_num=-1):
         """Compute a Gaussian noise vector from the flux variance and the SNR, as computed from optical depth
@@ -462,6 +500,9 @@ class Spectra:
             f = h5py.File(savefile, 'r')
         except IOError as io:
             raise IOError("Could not read saved data from: "+savefile+". If the file does not exist, try using reload_file=True") from io
+        #The file to read lazy-loaded arrays from
+        self.loadfile = savefile
+        self._saved_tau = {}
         with f:
             grid_file = f["Header"]
             self.red = grid_file.attrs["redshift"]
@@ -508,10 +549,6 @@ class Spectra:
                         self.dens_weight_dens[(elem, int(ion))] = np.array([0])
             except KeyError:
                 pass
-            grp = f["num_important"]
-            for elem in grp.keys():
-                for ion in grp[elem].keys():
-                    self.num_important[(elem, int(ion))] = self._load_sightlines(grp[elem][ion])
             grp = f["spectra"]
             self.cofm = self._load_sightlines(grp["cofm"])
             self.axis = self._load_sightlines(grp["axis"])
@@ -520,6 +557,27 @@ class Spectra:
                 self.Hz = grid_file.attrs["Hz"]
             else:
                 self.Hz = None
+            self._load_units(grid_file)
+
+    def _load_units(self, header):
+        """Set the unit system from the header of a savefile."""
+        #Note getattr: as for _load_sightlines
+        units = getattr(self, "units", None)
+        if all(name in header.attrs for name in UNIT_NAMES):
+            self.units = unitsystem.UnitSystem(**{name : header.attrs[name] for name in UNIT_NAMES})
+            #The spectra were computed with the units in the file, so it is too late to change them.
+            if units is not None:
+                for name in UNIT_NAMES:
+                    if not np.isclose(getattr(units, name), getattr(self.units, name), rtol=1e-4, atol=0):
+                        raise ValueError("%s is %g, but the savefile used %g. Use reload_file=True to change the units." %
+                                         (name, getattr(units, name), getattr(self.units, name)))
+        elif units is None:
+            #Older files do not have the units stored, but used those of the snapshot.
+            try:
+                self.units = self.snapshot_set.get_units()
+            except AttributeError:
+                #There is no snapshot
+                self.units = unitsystem.UnitSystem()
 
     def _need_temp(self, elem, ion, get_tau):
         """Do we need to load the temperature? It is used for the line width when computing tau,
@@ -527,31 +585,46 @@ class Spectra:
         neutral fraction. Note H is not special for ions other than HI."""
         return get_tau or (ion != -1 and not (elem == 'H' and ion == 1))
 
-    def _interpolate_single_file(self, nsegment, elem, ion, ll, get_tau, load_all_data_first=False):
-        """Read arrays and perform interpolation for a single file"""
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_particle_data(nsegment, elem, ion, get_tau)
-        if load_all_data_first:
-            #Accumulate the segments and join them once at the end: appending to an array
-            #inside the loop recopies everything read so far for each new segment.
+    def _get_n_interp_segments(self):
+        """Get the number of segments to interpolate separately and add together.
+        The voronoi kernel needs every cell near a sightline at once to build the mesh, so there is only one:
+        see _read_interp_data. With MPI each rank has only some of the cells, so it cannot be used."""
+        if self.kernel_int == 2:
+            if self.MPI is not None and self.size > 1:
+                raise ValueError("The voronoi kernel does not work with more than one MPI rank, as each needs every cell to build the mesh. "
+                                 "Use kernel='tophat', or run without MPI.")
+            return 1
+        return self.snapshot_set.get_n_segments(part_type=0)
+
+    def _read_interp_data(self, fn, elem, ion, get_tau, get_species_den=False):
+        """Read the particle data for one of the segments counted by _get_n_interp_segments.
+        This is a single snapshot segment, except for the voronoi kernel, where it is the whole snapshot.
+        Arguments and return values are the same as _read_particle_data."""
+        if self.kernel_int != 2:
+            return self._read_particle_data(fn, elem, ion, get_tau, get_species_den=get_species_den)
+        #Accumulate the segments and join them once at the end: appending to an array
+        #inside the loop recopies everything read so far for each new segment.
+        segments = []
+        for nseg in range(max(1, self.snapshot_set.get_n_segments(part_type=0))):
+            data = self._read_particle_data(nseg, elem, ion, get_tau, get_species_den=get_species_den)
             #Segments with no particles near a sightline are simply not collected.
-            segments = [] if amumass is False else [(pos, vel, elem_den, temp, hh)]
-            for nseg in range(1, self.snapshot_set.get_n_segments()):
-                (pos_, vel_, elem_den_, temp_, hh_, amumass_) = self._read_particle_data(nseg, elem, ion, get_tau)
-                if amumass_ is False:
-                    continue
-                segments.append((pos_, vel_, elem_den_, temp_, hh_))
-                amumass = amumass_
-            if amumass is not False:
-                pos = np.concatenate([seg[0] for seg in segments], axis=0)
-                elem_den = np.concatenate([seg[2] for seg in segments])
-                hh = np.concatenate([seg[4] for seg in segments])
-                #Velocity and temperature are dummies unless we asked for them:
-                #in that case keep the dummy from the first segment we kept.
-                vel = np.concatenate([seg[1] for seg in segments], axis=0) if get_tau else segments[0][1]
-                if self._need_temp(elem, ion, get_tau):
-                    temp = np.concatenate([seg[3] for seg in segments])
-                else:
-                    temp = segments[0][3]
+            if data[5] is not False:
+                segments.append(data)
+        if len(segments) == 0:
+            #All segments were empty, so this is the empty sentinel.
+            return data
+        merged = [np.concatenate(arrays) if ii != 5 else arrays[0] for (ii, arrays) in enumerate(zip(*segments))]
+        #Velocity and temperature are dummies unless we asked for them:
+        #in that case keep the dummy from the first segment we kept.
+        if not get_tau:
+            merged[1] = segments[0][1]
+        if not self._need_temp(elem, ion, get_tau):
+            merged[3] = segments[0][3]
+        return tuple(merged)
+
+    def _interpolate_single_file(self, nsegment, elem, ion, ll, get_tau):
+        """Read arrays and perform interpolation for a single file"""
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
         if get_tau:
@@ -578,11 +651,16 @@ class Spectra:
 
     def _read_particle_data(self, fn, elem, ion, get_tau, get_species_den=False):
         """Read the particle data for a single interpolation.
-        If get_species_den is True, an extra array is returned containing the density of
-        this element in all ionisation states. It is on the same (filtered) particles as
-        the ionic density, so the two can be multiplied together."""
+        If get_species_den is True, an extra array is returned containing the gas density of
+        this element in all ionisation states. It is on the same particles as
+        the ionic density, so the two can be multiplied together.
+        Note the ionic density is what each particle contributes to the interpolation:
+        for SPH this is less than the density of the gas."""
         #Sentinel returned when there is nothing near a sightline.
         empty = (False, False, False, False, False, False) + ((False,) if get_species_den else ())
+        #With MPI and more ranks than snapshot files, some ranks have no segments
+        if fn >= self.snapshot_set.get_n_segments(part_type=0):
+            return empty
         #These two are needed in full to find the particles near a sightline,
         #but the search does not need them in single precision, so convert
         #after indexing like everything else and never hold both copies.
@@ -596,8 +674,18 @@ class Spectra:
         temp = np.zeros(1)
         if get_tau:
             vel = self.snapshot_set.get_peculiar_velocity(0, segment=fn)
-        #gas density amu / cm^3
+            #From internal units to km/s
+            if abs(self.units.UnitVelocity_in_cm_per_s /1e5 - 1) > 0.01:
+                vel *= self.units.UnitVelocity_in_cm_per_s/1e5
+        #gas density amu / cm^3. This sets the physical state of the gas.
         den = self.gasprop.get_code_rhoH(0, segment=fn)
+        #Density each particle contributes to the interpolation. For SPH this is not the gas density, which
+        #already includes the neighbouring particles: see get_interp_rhoH. The voronoi kernel finds
+        #the extent of each cell from the mesh instead of the smoothing length, so needs the gas density.
+        if self.kernel_int == 2:
+            interp_den = den
+        else:
+            interp_den = self.gasprop.get_interp_rhoH(0, segment=fn, smooth=hh)
         # Get mass of atomic species
         if elem != "Z":
             amumass = self.lines.get_mass(elem)
@@ -612,46 +700,37 @@ class Spectra:
         #Find the mass fraction in this ion
         #Get the mass fraction in this species: elem_den is now density in ionic species in amu/cm^3 kpc/h
         #(these weird units are chosen to be correct when multiplied by the smoothing length)
-        elem_den = (den*self.rscale)*self.get_mass_frac(elem, fn, np.size(hh))
-        #At this point elem_den is the density in all ionisation states of this element.
-        species_den = None
+        mass_frac = self.get_mass_frac(elem, fn, np.size(hh))
+        elem_den = (interp_den*self.rscale)*mass_frac
+        del interp_den
+        #The density in all ionisation states of this element. This is a property
+        #of the gas, like the temperature, so it uses the gas density.
+        if get_species_den:
+            species_den = (den*self.rscale)*mass_frac/amumass
+        del mass_frac
         #Special case H1:
         if elem == 'H' and ion == 1:
-            if get_species_den:
-                species_den = elem_den/amumass
             # Neutral hydrogen mass frac
             elem_den *= self.gasprop.get_reproc_HI(0, segment=fn)
         elif ion != -1:
             #Cloudy density in physical H atoms / cm^3
-            ind2 = self._filter_particles(elem_den, pos, vel, den)
-            if np.size(ind2) == 0:
+            #Note we keep particles which contain none of this element. They add no absorption, but
+            #for the voronoi kernel their neighbours would expand to fill the space they left.
+            #The ionisation table cannot be used with no particles.
+            if np.size(hh) == 0:
                 return empty
-            #Shrink arrays: we don't want to interpolate particles
-            #with no mass in them
-            temp = temp[ind2]
-            pos = pos[ind2]
-            hh = hh[ind2]
-            if get_tau:
-                vel = vel[ind2]
-            #Note this must be taken on the same particles as the ionic density below.
-            if get_species_den:
-                species_den = elem_den[ind2]/amumass
-            elem_den = elem_den[ind2] * self._get_elem_den(elem, ion, den[ind2], temp)
-            del ind2
+            elem_den *= self._get_elem_den(elem, ion, den, temp)
         del den
         #Put density into number density of particles, from amu
         elem_den /= amumass
         #Do interpolation.
         if get_species_den:
-            #For ion == -1 the ionic density is the species density.
-            if species_den is None:
-                species_den = elem_den
             return (pos, vel, elem_den, temp, hh, amumass, species_den)
         return (pos, vel, elem_den, temp, hh, amumass)
 
     def find_all_particles(self):
         """Returns the positions, velocities and smoothing lengths of all particles near sightlines."""
-        nsegments = self.snapshot_set.get_n_segments()
+        nsegments = self.snapshot_set.get_n_segments(part_type=0)
         #Join once at the end: appending inside the loop would recopy
         #everything read so far for each new segment.
         pp = []
@@ -664,12 +743,6 @@ class Spectra:
         if len(pp) == 0:
             return (np.empty([0, 3]), np.empty(0))
         return (np.concatenate(pp), np.concatenate(hhh))
-
-    def _filter_particles(self, elem_den, pos, velocity, den):
-        """Get a filtered list of particles to add to the sightlines"""
-        _ = (pos, velocity, den)
-        ind2 = np.where(elem_den > 0)
-        return ind2
 
     def _get_elem_den(self, elem, ion, den, temp):
         """Get the density in an elemental species. Broken out so it can be over-ridden by child classes."""
@@ -714,7 +787,12 @@ class Spectra:
         elem_den = np.asarray(elem_den, dtype=np.float64)
         temp = np.asarray(temp, dtype=np.float64)
         hh = np.asarray(hh, dtype=np.float64)
-        return _Particle_Interpolate(get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, self.tautail, pos, vel, elem_den, temp, hh, self.axis, self.cofm)
+        # For metal lines, we prefer a smaller tautail value.
+        # Metal lines can be very weak, and a particle whose peak optical depth is below tautail affects only 2 pixels.
+        tautail = self.tautail
+        if amumass > 4.5:
+            tautail /= 1000
+        return _Particle_Interpolate(get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh, self.axis, self.cofm)
 
     def get_mass_frac(self, elem, fn, npart):
         """Get the mass fraction of a given species from a snapshot.
@@ -787,8 +865,6 @@ class Spectra:
         self.cofm = cofm_DLA
         self.axis = self.axis[:ndla]
         self.colden[(elem, ion)] = H1_DLA
-        #Finalise the cofm array
-        self.cofm_final = True
         self.NumLos = ndla
 
     def get_cofm(self, num=None):
@@ -847,11 +923,8 @@ class Spectra:
         sigma_X is the cross-section for this transition.
         """
         #Get array sizes
-        nsegments = self.snapshot_set.get_n_segments(part_type=0)
-        arepo = self.kernel_int == 2
-        if arepo :
-            nsegments=1
-        result = self._interpolate_single_file(0, elem, ion, ll, get_tau, load_all_data_first=arepo)
+        nsegments = self._get_n_interp_segments()
+        result = self._interpolate_single_file(0, elem, ion, ll, get_tau)
         #Do remaining files
         for nn in range(1, nsegments):
             tresult = self._interpolate_single_file(nn, elem, ion, ll, get_tau)
@@ -859,11 +932,15 @@ class Spectra:
             #Add new file
             result += tresult
             del tresult
-        if self.MPI is None :
+        return self._sum_over_ranks(result)
+
+    def _sum_over_ranks(self, result):
+        """Each rank constructs a portion of the spectrum from its own particles. Add all the portions.
+        This is collective, so must be called by every rank."""
+        if self.MPI is None:
             return result
         # Make sure the data is contiguous in memory
         result = np.ascontiguousarray(result, np.float32)
-        # Each rank constructs a portion of the spectrum. Add all the portions
         self.comm.Allreduce(self.MPI.IN_PLACE, result, op=self.MPI.SUM)
         return result
 
@@ -891,7 +968,9 @@ class Spectra:
         print("For ", line, " Angstrom")
         eq_width = self.equivalent_width(elem, ion, line)
         ii = np.where(eq_width > 0)
-        v_table = np.arange(np.log10(np.min(eq_width[ii])), np.log10(np.max(eq_width[ii])), dv)
+        (lmin, lmax) = (np.log10(np.min(eq_width[ii])), np.log10(np.max(eq_width[ii])))
+        #Enough bins that the last edge is above the widest line.
+        v_table = lmin + dv*np.arange(int(np.floor((lmax - lmin)/dv)) + 2)
         vbin = (v_table[1:]+v_table[:-1])/2.
         eqws = np.histogram(np.log10(eq_width[ii]), v_table, density=True)[0]
         return (vbin, eqws)
@@ -916,7 +995,9 @@ class Spectra:
         return colden/phys
 
     def get_tau(self, elem, ion, line, number=-1, force_recompute=False):
-        """Get the optical depth in each pixel along the sightline for a given line."""
+        """Get the optical depth in each pixel along the sightline for a given line.
+        If this was loaded from the savefile, the flux statistics with tau_thresh or mean_flux_desired
+        may change the array returned: copy it if you want to keep it. See _take_tau."""
         try:
             if force_recompute:
                 raise KeyError
@@ -928,6 +1009,29 @@ class Spectra:
         if number >= 0:
             tau = tau[number, :]
         return tau
+
+    def _take_tau(self, elem, ion, line):
+        """Get an array of optical depths which the caller owns and can change, like a move in C++.
+        If the stored array is the same as the one in the savefile, it is returned without a copy, and
+        self.tau goes back to the placeholder for an array which is not yet loaded: get_tau will read it
+        from the savefile if it is needed again. Otherwise return a copy.
+        Note this means that an array from get_tau can be changed by a later call to this function."""
+        key = (elem, ion, line)
+        tau = self.get_tau(elem, ion, line)
+        saved = self._saved_tau.get(key)
+        if saved is None or saved() is not tau or not self._is_tau_in_file(key, tau.shape):
+            return np.array(tau)
+        self.tau[key] = np.array([0])
+        return tau
+
+    def _is_tau_in_file(self, key, shape):
+        """Check that optical depths of this shape can still be read from the savefile."""
+        try:
+            with h5py.File(self.loadfile, 'r') as f:
+                (nlos, nbins) = f["tau"]["/".join(str(kk) for kk in key)].shape
+        except (OSError, KeyError):
+            return False
+        return nbins == shape[1] and (nlos == shape[0] or self.sightlines is not None)
 
     def get_observer_tau(self, elem, ion, number=-1, force_recompute=False):
         """Get the optical depth for a particular element out of:
@@ -982,15 +1086,15 @@ class Spectra:
 
     def _vel_single_file(self, fn, elem, ion):
         """Get the column density weighted interpolated velocity field for a single file"""
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_particle_data(fn, elem, ion, True)
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins, 3], dtype=np.float32)
         line = self.lines[("H", 1)][1215]
         vv = np.empty([np.shape(self.cofm)[0], self.nbins, 3], dtype=np.float32)
         phys = self.dvbin/self.velfac*self.rscale
         for ax in (0, 1, 2):
-            weight = vel[:, ax]*np.sqrt(self.atime)
-            vv[:, :, ax] = self._do_interpolation_work(pos, vel, elem_den*weight/phys, temp, hh, amumass, line, False)
+            #This is already the physical peculiar velocity: see get_peculiar_velocity.
+            vv[:, :, ax] = self._do_interpolation_work(pos, vel, elem_den*vel[:, ax]/phys, temp, hh, amumass, line, False)
         return vv
 
     def _get_mass_weight_quantity(self, func, elem, ion):
@@ -999,7 +1103,7 @@ class Spectra:
         func should be something like _vel_single_file above (for velocity)
         and have the signature func(file, elem, ion)
         """
-        nsegments = self.snapshot_set.get_n_segments()
+        nsegments = self._get_n_interp_segments()
         result = func(0, elem, ion)
         if nsegments > 1:
             #Do remaining files
@@ -1008,6 +1112,8 @@ class Spectra:
                 #Add new file
                 result += tresult
                 del tresult
+        #The density is already summed over all ranks, so this must be too.
+        result = self._sum_over_ranks(result)
         den = self.get_density(elem, ion)
         den[np.where(den == 0.)] = 1
         try:
@@ -1031,7 +1137,7 @@ class Spectra:
 
     def _temp_single_file(self, fn, elem, ion):
         """Get the density weighted interpolated temperature field for a single file"""
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_particle_data(fn, elem, ion, True)
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
         line = self.lines[("H", 1)][1215]
@@ -1054,7 +1160,7 @@ class Spectra:
         """Get the density weighted interpolated density field for a single file"""
         #The species density must be on the same particles as the ionic density,
         #so ask for both from a single read.
-        (pos, vel, elem_den, temp, hh, amumass, species_den) = self._read_particle_data(fn, elem, ion, True, get_species_den=True)
+        (pos, vel, elem_den, temp, hh, amumass, species_den) = self._read_interp_data(fn, elem, ion, True, get_species_den=True)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
         line = self.lines[("H", 1)][1215]
@@ -1152,10 +1258,8 @@ class Spectra:
         else:
             rho = self.get_col_density(elem, ion)
             cbins = np.max((int(np.round((close/self.dvbin))), 1))
-            rhob = np.array([np.sum(rho[:, cbins*i:cbins*(i+1)], axis=1) for i in range(int(np.shape(rho)[1]/cbins))]).T
-            #Check that fp roundoff is not too severe: this can sometimes trigger for silly reasons
-            #assert np.abs((np.sum(rhob) / np.sum(rho))-1) < 5e-2
-            rho = rhob
+            #Sum each group of cbins pixels. If they do not divide the sightline evenly, the last group is shorter.
+            rho = np.add.reduceat(rho, np.arange(0, np.shape(rho)[1], cbins), axis=1, dtype=np.float64)
         (tot_f_N, NHI_table) = np.histogram(rho, NHI_table)
         #The normalisation should be the total sightline distance.
         tot_f_N = tot_f_N/(width*dist*tot_lines)
@@ -1190,7 +1294,7 @@ class Spectra:
         #Avg density in g/cm^3 (comoving)
         rho_DLA = self._rho_abs(thresh)
         # 1e8 M_sun/Mpc^3 in g/cm^3
-        conv = 0.01 * self.units.UnitMass_in_g / self.units.UnitLength_in_cm**3
+        conv = 1e8 * self.units.SolarMass_in_g / 3.085678e24**3
         return rho_DLA / conv
 
     def omega_abs(self, thresh=10**20.3, upthresh=1e40, elem="H", ion=1):
@@ -1231,7 +1335,7 @@ class Spectra:
         frac *= np.size(col_den)/(np.size(col_den)+1.*self.discarded)
         return frac/(self.units.absorption_distance(self.box, self.red))
 
-    def line_density_eq_w(self, thresh=0.4, elem="H", ion=1, line=1216):
+    def line_density_eq_w(self, thresh=0.4, elem="H", ion=1, line=1215):
         """Compute the line density with an equivalent width threshold.
         This is the total no. of sightlines above the threshold divided by the total number of sightlines,
         multiplied by d L / dX. This is dN/dX = l(z)
@@ -1258,14 +1362,14 @@ class Spectra:
             spos = cofm[:, :2]
         return spos
 
-    def _filter_tau_rescale(self, tau, tau_thresh=None, masktau=1, mean_flux_desired=None, elem="H", ion=1, line=1215):
-        """Filter optical depths to set pixels around optically thick absorbers to the mean flux,
+    def _filter_tau_rescale(self, elem, ion, line, tau_thresh=None, masktau=1, mean_flux_desired=None):
+        """Get optical depths, filtered to set pixels around optically thick absorbers to the mean flux,
            so that dF = 0.
         The algorithm is the same as Chabanier 2019.
         We find each DLA, identified using a maximum optical depth cut (tau_thresh).
         We then fit a voigt profile, mask the core, and correct the wings.
 
-        Arguments: tau: optical depth array.
+        Arguments: elem, ion, line: line to get the optical depth for.
                    tau_thresh: optical depth threshold at which to enable filtering.
                    masktau: The region where the optical depth in the fit
                             Voigt profile is larger than masktau is masked.
@@ -1273,24 +1377,29 @@ class Spectra:
         'Specifically, we mask all DLA pixels where the transmitted flux decreases by 20% or more
         and correct the transmitted flux of the remaining DLA pixels using a Voigt profile.' (2503.14741)
 
-        Mutates the input array.
+        To save memory, if the optical depths are in the savefile we take the stored array instead of copying it,
+        and they will be read from the file again when next needed. So any array from get_tau is changed: see _take_tau.
 
-        Returns: masked and rescaled tau array.
+        Returns: masked and rescaled tau array. This is the stored array if there was nothing to do, so do not change it.
         """
-
+        tau = self.get_tau(elem, ion, line)
         scale = 1.
         if mean_flux_desired is not None:
             #Find the desired mean flux before filtering (note this will be off by 10% or so)
             scale = fstat.mean_flux(tau, mean_flux_desired=mean_flux_desired, pool=self.pool)
-        mask = np.zeros_like(tau, dtype=bool)
         if tau_thresh is not None:
+            mask = np.zeros_like(tau, dtype=bool)
             tau_thresh /= scale
             masktau /= scale
             voigt = voigtfit.HCDProfiles(self.nbins, self.dvbin, elem=elem, ion=ion, line=line)
             #Only a sightline containing a strong absorber can be masked at all, and
             #strong absorbers are rare, so find those sightlines in one vectorised
             #pass rather than walking every sightline in python.
-            for i in np.nonzero(np.max(tau, axis=1) > tau_thresh)[0]:
+            strong = np.nonzero(np.max(tau, axis=1) > tau_thresh)[0]
+            if np.size(strong) > 0:
+                #This is the stored array, so we need our own before changing it.
+                tau = self._take_tau(elem, ion, line)
+            for i in strong:
                 try:
                     tau[i], mask[i] = voigt.do_hcd_fit(tau[i], tau_thresh=tau_thresh, masktau=masktau)
                 except AssertionError:
@@ -1302,22 +1411,23 @@ class Spectra:
                 #Pass the mask rather than compressing the array, which is a full copy.
                 scale = fstat.mean_flux(tau, mean_flux_desired=mean_flux_desired, mask=mask if mask.any() else None, pool=self.pool)
         if mean_flux_desired is not None:
-            tau = np.multiply(tau, scale)
-            tau[mask] = -np.log(mean_flux_desired)
-        elif tau_thresh is not None:
-            tau[mask] = -np.log(np.mean(np.exp(-tau[~mask])))
+            if tau_thresh is None or np.size(strong) == 0:
+                tau = self._take_tau(elem, ion, line)
+            np.multiply(tau, scale, out=tau)
+            if tau_thresh is not None:
+                tau[mask] = -np.log(mean_flux_desired)
+        elif tau_thresh is not None and np.size(strong) > 0:
+            tau[mask] = -np.log(fstat.mean_flux_unscaled(tau, mask=mask, pool=self.pool))
         return tau
 
     def get_mean_flux(self, elem="H", ion=1, line=1215, tau_thresh=None):
         """Get the mean flux along a set of sightlines"""
-        tau = self.get_tau(elem, ion, line)
-        tau = self._filter_tau_rescale(tau, tau_thresh=tau_thresh, elem=elem, ion=ion, line=line)
-        return np.mean(np.exp(-tau))
+        tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh)
+        return fstat.mean_flux_unscaled(tau, pool=self.pool)
 
     def get_flux_pdf(self, elem="H", ion=1, line=1215, nbins=20, mean_flux_desired=None, tau_thresh=None):
         """Get the flux PDF, a histogram of the flux values."""
-        tau = self.get_tau(elem, ion, line)
-        tau = self._filter_tau_rescale(tau, tau_thresh=tau_thresh, mean_flux_desired=mean_flux_desired, elem=elem, ion=ion, line=line)
+        tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh, mean_flux_desired=mean_flux_desired)
         return fstat.flux_pdf(tau, nbins=nbins, pool=self.pool)
 
     def get_flux_power_1D(self, elem="H", ion=1, line=1215, mean_flux_desired=None, window=False, tau_thresh=None, masktau=1):
@@ -1330,8 +1440,7 @@ class Spectra:
             window: if True, the flux power spectrum is divided by the window function for the pixel width.
                     This interacts poorly with mean flux rescaling.
             tau_thresh: threshold optical depth for a strong absorber. Pixels around the strong absorber are set to the mean flux after mean flux rescaling."""
-        tau = self.get_tau(elem, ion, line)
-        tau = self._filter_tau_rescale(tau, tau_thresh=tau_thresh, masktau=masktau, mean_flux_desired=mean_flux_desired, elem=elem, ion=ion, line=line)
+        tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh, masktau=masktau, mean_flux_desired=mean_flux_desired)
         #Mean flux rescaling does not commute with the spectrum resolution correction!
         if mean_flux_desired is not None and window is True and self.spec_res > 0:
             raise ValueError("Cannot sensibly rescale mean flux with gaussian smoothing")
@@ -1353,8 +1462,7 @@ class Spectra:
             dk: the k bin width to use for the power spectrum, in h/cMpc units. If None, the default is used which is 2pi/boxsize.
             Nmu: the number of mu bins to use for the power spectrum, the default 10 is what usually used for 3D correlation functions.
             """
-        tau = self.get_tau(elem, ion, line)
-        tau = self._filter_tau_rescale(tau, tau_thresh=tau_thresh, mean_flux_desired=mean_flux_desired, elem=elem, ion=ion, line=line)
+        tau = self._filter_tau_rescale(elem, ion, line, tau_thresh=tau_thresh, mean_flux_desired=mean_flux_desired)
         (k, mu, avg_flux_power) = fstat.flux_power_3d(comm_nbodykit, tau, self.box, mean_flux_desired=None, dk=dk, Nmu=Nmu, quiet=False)
         # The fist row is the k=0, which we ommit
         return k[1:,:], mu[1:,:], avg_flux_power[1:,:]
@@ -1429,8 +1537,10 @@ class Spectra:
                     new_segs = np.array([seg_vel.max()-vel[next_inds[2*i]], vel[next_inds[2*i]]-seg_vel.min()])
                     # if chisq changes more than chi_min AND new segments > vel_seg_min
                     if (chisq-next_chisq) > chi_min and new_segs[0] >= vel_seg_min and new_segs[1] >= vel_seg_min:
-                        # add a breakpoint ~halfway in the segment (nearest index)
-                        new_bp = np.append(new_bp, int(np.round(all_inds[i]/2 + all_inds[i+1]/2)))
+                        # add the breakpoint ~halfway in the segment which we just tested. Do not compute it again:
+                        # rounding it differently can make a segment smaller than vel_seg_min. At the end of the
+                        # spectrum the next breakpoint is then on the last pixel, which the spline does not allow.
+                        new_bp = np.append(new_bp, next_inds[2*i])
 
                 # number of segments that were improved with additional breakpoints
                 n_unconverged = new_bp.size
@@ -1454,6 +1564,7 @@ class Spectra:
 
         Return: array of renormalized flux, arranged by section
         (i.e. the first section for all sight lines, then the 2nd section . . .)
+        Sections where the flux is never positive are set to zero.
         """
 
         # velocity step size (resolution, km/sec)
@@ -1480,7 +1591,14 @@ class Spectra:
                 # store the ith section flux into the flux_sections array
                 flux_sections[fs_ind] = flux[j, i*n_inds:(i+1)*n_inds+1]
                 # and divide by the maximum in the section
-                flux_sections[fs_ind] = flux_sections[fs_ind]/flux_sections[fs_ind].max()
+                max_flux = flux_sections[fs_ind].max()
+                if max_flux > 0:
+                    flux_sections[fs_ind] = flux_sections[fs_ind]/max_flux
+                else:
+                    # Noise can make the flux negative everywhere in a saturated section.
+                    # Dividing by a negative maximum would turn the most negative flux into the
+                    # brightest, with a negative optical depth. There is no flux to measure, so use zero.
+                    flux_sections[fs_ind] = 0
                 fs_ind = fs_ind + 1
 
         return flux_sections
@@ -1490,7 +1608,8 @@ class Spectra:
         """
         Compute mean absolute curvatures for a set of flux spectra.
 
-        Returns: the mean absolute curvature for each spectra passed.
+        Returns: the mean absolute curvature for each spectra passed, leaving out
+        those where it cannot be measured because too few pixels have 0.1 < flux < 0.9.
         """
 
         # velocities, needed for more accurate derivatives
@@ -1529,7 +1648,8 @@ class Spectra:
         seg_res = segment size limit (km/sec) i.e. resolution minimum for spline fitting
         ini_break = initial breakpoint spacing (km/sec) for spline fitting
 
-        Returns: mean absolute curvature for each section of each sight line.
+        Returns: mean absolute curvature for each section of each sight line. Sections where it
+        cannot be measured, such as saturated ones, are left out.
         """
 
         # check for noise in spectra, get spline fits accordingly
