@@ -1,10 +1,15 @@
 """Module to test the flux statistics computation"""
 
+import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import math
 import signal
 import numpy as np
+import pytest
 
 from fake_spectra import fluxstatistics as stat
+from fake_spectra import spectra
+from fake_spectra import voigtfit
 
 class _Hang(Exception):
     """Raised by the alarm handler when mean_flux does not come back. Deliberately
@@ -14,6 +19,18 @@ class _Hang(Exception):
 def _alarm(_signum, _frame):
     """Turn a hang into a failure"""
     raise _Hang("mean_flux did not return")
+
+@contextlib.contextmanager
+def _no_hang(seconds=30):
+    """Fail rather than hang if the code inside does not finish."""
+    if hasattr(signal, "SIGALRM"):
+        signal.signal(signal.SIGALRM, _alarm)
+        signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
 
 def _assert_rejects_nan(*args, **kwargs):
     """mean_flux must come back rather than iterating forever, and having come
@@ -48,11 +65,7 @@ def testMeanFluxNan():
     #As in testMeanFlux, the mean flux is x^(-n) and mean_flux returns n.
     mf2 = np.mean(nn**(-2.))
     big = np.tile(tau, 20000)
-    #Fail rather than hang if the iteration stops terminating.
-    if hasattr(signal, "SIGALRM"):
-        signal.signal(signal.SIGALRM, _alarm)
-        signal.alarm(30)
-    try:
+    with _no_hang():
         #A few nans among otherwise good optical depths
         _assert_rejects_nan(np.concatenate([tau, np.nan*np.ones(50)]), mf2, tol)
         #Including on the threaded path, where the nans are not all in one chunk
@@ -69,9 +82,109 @@ def testMeanFluxNan():
         #Good data is unaffected, on both the serial and the threaded path.
         assert abs(stat.mean_flux(tau, mf2, tol) - 2) < tol
         assert abs(stat.mean_flux(big, mf2, tol) - 2) < tol
-    finally:
-        if hasattr(signal, "SIGALRM"):
-            signal.alarm(0)
+
+def testMeanFluxNoSolution():
+    """If no scaling gives the desired mean flux, we should say so instead of iterating forever,
+    or returning a scaling which does not work."""
+    ones = np.ones(50)
+    with _no_hang():
+        for (tau, desired) in ((np.zeros(10), 0.7), #Nothing to scale
+                               (np.concatenate([0*ones, ones]), 0.3), #Half the pixels have no absorption
+                               (np.concatenate([-ones[:5], ones]), 0.02), #Scaling makes the negative pixels brighter
+                               (np.array([-0.9]*6 + [0.01]*94), 0.7)):
+            with pytest.raises(ValueError, match="No scaling"):
+                stat.mean_flux(tau, desired)
+
+def testMeanFluxRange():
+    """Check that we converge for optical depths with a very wide range, or which are all saturated."""
+    rng = np.random.default_rng(4)
+    with _no_hang():
+        for desired in (0.01, 0.3, 0.7, 0.95):
+            for tau in (np.full(10, 1e4), np.full(10, 1e-4), np.exp(5*rng.normal(size=10000)), np.exp(8*rng.normal(size=10000))):
+                scale = stat.mean_flux(tau, desired)
+                np.testing.assert_allclose(np.mean(np.exp(-scale*tau)), desired, atol=1e-5)
+
+def _trough_spectra():
+    """Spectra with a weak forest, and a saturated trough in the first of them."""
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    (spec.nbins, spec.vmax, spec.box, spec.velfac, spec.atime, spec.pool) = (400, 2000., 2000., 1., 0.25, None)
+    vel = np.linspace(0, spec.vmax, spec.nbins)
+    tau = np.array([0.3*(1 + np.sin(2*np.pi*vel/(200.+10*ii))) for ii in range(4)])
+    tau[0, (vel > 700) & (vel < 1300)] = 1000
+    spec.get_tau = lambda *_: np.array(tau)
+    return spec
+
+def testRenormalizeFlux():
+    """Sections where noise makes the flux negative everywhere should not become bright."""
+    spec = _trough_spectra()
+    flux = np.full((2, spec.nbins), 0.5)
+    flux[0, :] = -np.linspace(0.01, 0.04, spec.nbins)
+    flux[1, :] = np.linspace(-0.1, 0.5, spec.nbins)
+    sections = spec.renormalize_flux(flux, spec.box/4)
+    assert np.shape(sections)[0] == 8
+    assert np.max(sections) == 1
+    #Alternate sections are from the first sightline
+    assert np.all(sections[::2] == 0)
+    np.testing.assert_allclose(np.max(sections[1::2], axis=1), 1)
+    #The sign of the flux is kept
+    assert np.all(sections[1][:30] < 0)
+    #Flux which is exactly zero
+    with np.errstate(all="raise"):
+        assert np.all(spec.renormalize_flux(np.zeros((2, spec.nbins)), spec.box/4) == 0)
+
+@pytest.mark.parametrize("func", ["get_mean_flux", "get_flux_pdf", "get_flux_power_1D"])
+def testTauThreshKeepsTau(func):
+    """Masking strong absorbers should not change the stored optical depths, or any later results."""
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    (spec.nbins, spec.vmax, spec.dvbin, spec.spec_res, spec.pool) = (1000, 5000., 5., 0, None)
+    vel = np.arange(spec.nbins)*spec.dvbin
+    tau = np.array([0.3*(1 + np.sin(2*np.pi*vel/(200.+10*ii))) for ii in range(4)])
+    #A DLA in one spectrum
+    hcd = voigtfit.HCDProfiles(spec.nbins, spec.dvbin)
+    tau[1] += np.roll(1e7*hcd.voigt_shape/np.max(hcd.voigt_shape), 70)
+    tau = tau.astype(np.float32)
+    assert np.max(tau) > 1e6
+    stored = np.array(tau)
+    (spec.tau, spec._saved_tau) = ({("H", 1, 1215): stored}, {})
+    rescales = ({},) if func == "get_mean_flux" else ({}, {"mean_flux_desired": 0.6})
+    for rescale in rescales:
+        before = getattr(spec, func)(**rescale)
+        masked = getattr(spec, func)(tau_thresh=1e6, **rescale)
+        np.testing.assert_array_equal(stored, tau)
+        #The masking did something, and it is the same the second time.
+        assert not np.allclose(np.array(masked), np.array(before))
+        np.testing.assert_array_equal(getattr(spec, func)(tau_thresh=1e6, **rescale), masked)
+        np.testing.assert_array_equal(getattr(spec, func)(**rescale), before)
+
+def testSplineFit():
+    """Check that the spline fit works for noisy spectra, and is closer to the true flux than they are."""
+    spec = spectra.Spectra.__new__(spectra.Spectra)
+    #Pixel widths such that the smallest segment allowed is two or more pixels.
+    for (nbins, vmax) in ((400, 2000.), (401, 2000.), (500, 2000.), (333, 1000.), (250, 2000.)):
+        (spec.nbins, spec.vmax) = (nbins, vmax)
+        vel = np.linspace(0, vmax, nbins)
+        true = np.exp(-0.3*(1 + np.sin(2*np.pi*vel/250.)))
+        rng = np.random.default_rng(nbins)
+        noisy = true + rng.normal(0, 0.05, (40, nbins))
+        fit = spec.spline_fit(noisy)
+        assert np.shape(fit) == np.shape(noisy)
+        assert np.std(fit - true) < 0.75*np.std(noisy - true)
+
+def testCurvatureNoise():
+    """Check that get_curvature finishes when there are saturated sections in noisy spectra."""
+    spec = _trough_spectra()
+    section_size = 50.
+    #Check that this does have sections which are negative everywhere
+    noisy = spec.add_noise(np.full(4, 20.), np.exp(-spec.get_tau()))[0]
+    sections = spec.renormalize_flux(spec.spline_fit(noisy), section_size)
+    assert np.sum(np.all(sections == 0, axis=1)) > 0
+    with _no_hang():
+        curvature = spec.get_curvature("H", 1, 1215, section_size=section_size, snr_input=np.full(4, 20.))
+        clean = spec.get_curvature("H", 1, 1215, section_size=section_size)
+    for curv in (curvature, clean):
+        assert np.all(np.isfinite(curv)) and np.all(curv > 0)
+        #The saturated sections are left out
+        assert 0.5*len(sections) < np.size(curv) < len(sections)
 
 def testCalcPdf():
     """Test that we calculate the pdf of the flux correctly"""
@@ -183,3 +296,44 @@ def testFluxPowerRescaled():
         #Rescaling changed the answer
         _, unscaled = stat.flux_power(taus, vmax=1., spec_res=0)
         assert not np.allclose(power, unscaled)
+
+def _linear_flux(nt, npix, beta, rng):
+    """Optical depths on a grid of sightlines, where the power spectrum of the flux is proportional to (1 + beta mu^2)^2."""
+    kk = np.meshgrid(np.fft.fftfreq(nt, 1/nt), np.fft.fftfreq(nt, 1/nt), np.fft.rfftfreq(npix, 1/npix), indexing='ij')
+    k2 = kk[0]**2 + kk[1]**2 + kk[2]**2
+    k2[0, 0, 0] = 1
+    #Leave out small scales, which the grid cannot resolve.
+    modes = np.fft.rfftn(rng.normal(size=(nt, nt, npix)))*(1 + beta*kk[2]**2/k2)*(k2 < (nt/3)**2)
+    modes[0, 0, 0] = 0
+    delta = np.fft.irfftn(modes, s=(nt, nt, npix), axes=(0, 1, 2))
+    return -np.log(0.7*(1 + 0.05*delta/np.std(delta))).reshape(nt*nt, npix)
+
+#Check both with and without interpolation onto a cube
+@pytest.mark.parametrize("npix", [32, 64])
+def testFluxPower3D(npix):
+    """Check that the angle to the line of sight is right in the 3D flux power spectrum,
+    for grids of sightlines along each of the three axes."""
+    pytest.importorskip("nbodykit")
+    (nt, beta, box) = (32, 1.5, 100.)
+    rng = np.random.default_rng(1)
+    tau = np.concatenate([_linear_flux(nt, npix, beta, rng) for _ in range(3)])
+    #The default communicator should work
+    (kk, mu, power) = stat.flux_power_3d(None, tau, box, Nmu=10)
+    #The bins are from -1 to 1, but only those with mu > 0 are used: the others are nan.
+    (kk, mu, power) = (kk[:, 5:], mu[:, 5:], np.real(power[:, 5:]))
+    #Scales with many modes which are well resolved
+    ind = np.where((kk[:, 2] > 2*np.pi/box*5) & (kk[:, 2] < 2*np.pi/box*10))[0]
+    assert np.size(ind) > 3
+    (mu, power) = (np.mean(mu[ind], axis=0), np.mean(power[ind], axis=0))
+    assert np.all(np.isfinite(mu)) and np.all(np.isfinite(power))
+    expected = (1 + beta*mu**2)**2
+    np.testing.assert_allclose(power/np.mean(power), expected/np.mean(expected), rtol=0.15)
+
+def test_mean_flux_unscaled():
+    """The mean flux in blocks should be the same as all at once, with and without a mask, up to single precision rounding"""
+    tau = np.random.default_rng(2).exponential(0.5, (3, stat._MF_BLOCK+1001)).astype(np.float32)
+    mask = np.zeros_like(tau, dtype=bool)
+    mask[1, 5:2000] = True
+    for pool in (None, ThreadPoolExecutor(2)):
+        np.testing.assert_allclose(stat.mean_flux_unscaled(tau, pool=pool), np.mean(np.exp(-tau.astype(np.float64))), rtol=1e-6)
+        np.testing.assert_allclose(stat.mean_flux_unscaled(tau, mask=mask, pool=pool), np.mean(np.exp(-tau[~mask].astype(np.float64))), rtol=1e-6)

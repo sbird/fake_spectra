@@ -49,8 +49,10 @@ class RateNetwork(object):
             self.recomb = RecombRatesVerner96()
         elif recomb == "B06":
             self.recomb = RecombRatesBadnell()
-        else:
+        elif recomb in ("C92", "Cen92"):
             self.recomb = RecombRatesCen92()
+        else:
+            raise ValueError("Unrecognised recombination rates: %s. Supported are V96, B06 and C92." % recomb)
         self.photo = PhotoRates(treecool_file=treecool_file)
         self.photo_factor = photo_factor
         self.f_bar = f_bar
@@ -113,7 +115,8 @@ class RateNetwork(object):
                                 self.cool.RecombHeP(temp) * nHep +
                                 self.cool.RecombHePP(temp) * nHepp)
         LambdaFF = nebynh * (self.cool.FreeFree(temp, 1)*(nHp + nHep) + self.cool.FreeFree(temp, 2)*nHepp)
-        LambdaCmptn = nebynh**2 * self.cool.InverseCompton(temp, self.redshift)
+        #InverseCompton should be multiplied only by n_e, but everything here is divided by nh^2.
+        LambdaCmptn = nebynh * self.cool.InverseCompton(temp, self.redshift) / nh
         Lambda = LambdaCollis + LambdaRecomb + LambdaFF + LambdaCmptn
         Heating = 0
         if photoheating:
@@ -420,16 +423,16 @@ class RecombRatesBadnell(RecombRatesVerner96):
         return self._Verner96Fit(temp, aa=8.318e-11, bb=0.7472, temp0=2.965, temp1=7.001e5)
 
     def alphaHep(self,temp):
-        """Recombination rate for H+, ionized hydrogen, in cm^3/s.
+        """Recombination rate for He+, ionized helium, in cm^3/s.
         Temp in K."""
-        #See line 1 of V&F96 table 1.
-        return self._Verner96Fit(temp, aa=1.818E-10, bb=0.7492, temp0=10.17, temp1=2.786e6)
+        #This has an electron already, so uses the fit for low charge ions.
+        return self._RecombRateFit_lowcharge_ion(temp, aa=5.235E-11, bb=0.6988, cc=0.0829, temp0=7.301, temp1=4.475e6, temp2 = 1.682e5)
 
     def alphaHepp(self, temp):
         """Recombination rate for doubly ionized helium, in cm^3/s.
         Temp in K."""
-        #See line 4 of V&F96 table 1.
-        return self._RecombRateFit_lowcharge_ion(temp, aa=5.235E-11, bb=0.6988, cc=0.0829, temp0=7.301, temp1=4.475e6, temp2 = 1.682e5)
+        #A bare nucleus, so this is close to 2 alphaHp(temp/4).
+        return self._Verner96Fit(temp, aa=1.818E-10, bb=0.7492, temp0=10.17, temp1=2.786e6)
 
 class PhotoRates(object):
     """The photoionization rates for a given species.
@@ -600,7 +603,7 @@ class CoolingRatesKWH92(object):
         #Electron mass in g
         me = 9.10938e-28
         #Speed of light in cm/s
-        cc = 2.99792e10
+        cc = 2.99792458e10
         return 4 * sigmat * rad_dens / (me*cc) * tcmb_red**4 * self.kB * (temp - tcmb_red)
 
 class CoolingRatesSherwood(CoolingRatesKWH92):

@@ -34,7 +34,7 @@ class LineData(object):
                 _lines_cache_ = read_vpfit(vpdata,self.species)
             self.lines = _lines_cache_
         else:
-            self.lines = read_vpfit(vpdata,self.species)
+            self.lines = read_vpfit(vpdat,self.species)
 
     def __getitem__(self,specion):
         """Get data for a particular line.

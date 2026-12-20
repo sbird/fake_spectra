@@ -1,4 +1,4 @@
 wheel
-numpy
+numpy>=2.0
 scipy
 h5py
