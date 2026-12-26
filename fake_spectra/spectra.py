@@ -791,7 +791,7 @@ class Spectra:
         # Metal lines can be very weak, and a particle whose peak optical depth is below tautail affects only 2 pixels.
         tautail = self.tautail
         if amumass > 4.5:
-            tautail /= 1000
+            tautail /= 1e6
         return _Particle_Interpolate(get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh, self.axis, self.cofm)
 
     def get_mass_frac(self, elem, fn, npart):
