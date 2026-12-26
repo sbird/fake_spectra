@@ -26,6 +26,13 @@ _PERP = {1: (1, 2), 2: (0, 2), 3: (0, 1)}
 #overhead does not show up.
 _MESH_BLOCK = 1 << 18
 
+def _wrap(pos, box):
+    """Move positions to their periodic image in [0, box)."""
+    pos = np.mod(pos, box)
+    #np.mod rounds tiny negative numbers to box, which cKDTree does not accept.
+    pos[pos >= box] = 0
+    return pos
+
 def near_lines(box, pos, hh, axis, cofm, ncell=1024, maxbin=5, workers=-1, pool=None):
     """Find particles within a smoothing length of a sightline.
 
@@ -38,7 +45,7 @@ def near_lines(box, pos, hh, axis, cofm, ncell=1024, maxbin=5, workers=-1, pool=
         pos - (npart, 3) particle positions.
         hh - (npart) particle smoothing lengths.
         axis - (nlos) sightline axes, 1-indexed, so between 1 and 3.
-        cofm - (nlos, 3) sightline centres.
+        cofm - (nlos, 3) sightline centres. These may be outside the box.
         ncell - side length of the chaining mesh. The default resolves
                 a 25 Mpc box into 24 kpc cells. Larger is not better:
                 the mesh lookup becomes memory bound well before it
@@ -73,7 +80,7 @@ def near_lines(box, pos, hh, axis, cofm, ncell=1024, maxbin=5, workers=-1, pool=
     used[np.unique(hbin)] = True
     for ax in np.unique(axis):
         (aa, bb) = _PERP[int(ax)]
-        lines = np.mod(cofm[axis == ax][:, [aa, bb]], box)
+        lines = _wrap(cofm[axis == ax][:, [aa, bb]], box)
         #cKDTree wants its periodic points within [0, box).
         tree = cKDTree(lines, boxsize=box)
         mesh = _line_mesh(lines, cell, ncell, nbin, used, maxbin)
@@ -81,7 +88,7 @@ def near_lines(box, pos, hh, axis, cofm, ncell=1024, maxbin=5, workers=-1, pool=
         del mesh
         if np.size(cand) == 0:
             continue
-        perp = np.mod(pos[cand][:, [aa, bb]].astype(np.float64), box)
+        perp = _wrap(pos[cand][:, [aa, bb]].astype(np.float64), box)
         #The nearest line is within h if and only if any line is.
         (dist, _) = tree.query(perp, k=1, workers=workers)
         near[cand[dist <= hh[cand]]] = True

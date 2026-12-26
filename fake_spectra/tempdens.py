@@ -95,7 +95,7 @@ def fit_td_rel_plot(num, base, nhi=True, nbins=500, gas="raw", plot=True):
 
         hist, dedges, tedges = np.histogram2d(logoverden[ind], logT[ind], bins=nbins, weights=nhi[ind], density=True)
 
-        plt.imshow(hist.T, interpolation='nearest', origin='low', extent=[dedges[0], dedges[-1], tedges[0], tedges[-1]], cmap=plt.cm.cubehelix_r, vmax=0.75, vmin=0.01)
+        plt.imshow(hist.T, interpolation='nearest', origin='lower', extent=[dedges[0], dedges[-1], tedges[0], tedges[-1]], cmap=plt.cm.cubehelix_r, vmax=0.75, vmin=0.01)
 
         plt.plot(0, np.log10(T0), '*', markersize=10, color="gold")
         dd = np.array([-2,-1,0,1,2])

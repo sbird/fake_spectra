@@ -3,6 +3,7 @@
 the power spectrum, the pdf and to normalise to a mean tau.
 Useful for lyman alpha forest work."""
 
+import contextlib
 import math
 import numpy as np
 import scipy.fft
@@ -44,11 +45,45 @@ def _mean_flux_sums(block, scale):
     np.multiply(flux, tau, out=flux)
     return mean_flux, np.sum(flux, dtype=np.float64)
 
+def _blocks(tau, mask):
+    """Split the optical depths, and the mask if there is one, into blocks of _MF_BLOCK pixels."""
+    tau = np.ravel(tau)
+    if mask is not None:
+        mask = np.ravel(mask)
+    bounds = list(range(0, np.size(tau), _MF_BLOCK)) + [np.size(tau)]
+    return [(tau[ss:ee], None if mask is None else mask[ss:ee]) for (ss, ee) in zip(bounds[:-1], bounds[1:])]
+
+def _flux_sum(block):
+    """Sum of exp(-tau) over the unmasked pixels of one block of tau."""
+    (tau, mask) = block
+    flux = np.negative(tau)
+    np.exp(flux, out=flux)
+    if mask is not None:
+        flux[mask] = 0
+    return np.sum(flux, dtype=np.float64)
+
+def mean_flux_unscaled(tau, mask=None, pool=None):
+    """The mean flux, exp(-tau), over the pixels which are not masked.
+    This is done in blocks, so that it needs little memory.
+    Arguments:
+        tau - optical depths
+        mask - boolean array shaped like tau. True pixels are left out of the mean.
+        pool - ThreadPoolExecutor to sum the blocks with. The default of None means the sums are done in serial."""
+    blocks = _blocks(tau, mask)
+    if pool is None or len(blocks) == 1:
+        sums = [_flux_sum(bb) for bb in blocks]
+    else:
+        sums = list(pool.map(_flux_sum, blocks))
+    nbins = np.size(tau) - (0 if mask is None else np.count_nonzero(mask))
+    return math.fsum(sums) / nbins
+
 def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
     """Scale the optical depths by a constant value until we get the observed mean flux.
     ie, we want F_obs = bar{F} = < e^-tau >
     Solves iteratively using Newton-Raphson.
-    This is safe because the exponential function is so well-behaved.
+    This is safe because the exponential function is so well-behaved, as long as there is a solution.
+    There may not be one if some optical depths are negative, or if so many are zero
+    that the mean flux is always larger than desired. If so this raises a ValueError.
     Arguments:
         tau - optical depths to scale
         mean_flux_desired - mean flux desired
@@ -59,20 +94,18 @@ def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
                which saves compressing the array before calling this.
     returns:
         scaling factor for tau."""
-    tau = np.ravel(tau)
     nbins = np.size(tau)
-    bounds = list(range(0, nbins, _MF_BLOCK)) + [nbins]
     if mask is not None:
-        mask = np.ravel(mask)
         nbins -= np.count_nonzero(mask)
     if nbins == 0:
         return 0
-    blocks = [(tau[ss:ee], None if mask is None else mask[ss:ee])
-              for (ss, ee) in zip(bounds[:-1], bounds[1:])]
+    blocks = _blocks(tau, mask)
     if len(blocks) == 1:
         pool = None
     newscale = 1.
-    while True:
+    #Most iterations to allow when finding the mean flux. Optical depths with a
+    #very large range can need a few tens, so reaching this means there is no solution.
+    for _ in range(1000):
         scale = newscale
         if pool is None:
             sums = [_mean_flux_sums(bb, scale) for bb in blocks]
@@ -80,8 +113,16 @@ def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
             sums = list(pool.map(_mean_flux_sums, blocks, [scale]*len(blocks)))
         flux = math.fsum([ss[0] for ss in sums])
         tau_flux = math.fsum([ss[1] for ss in sums])
-        #Newton-Raphson
-        newscale = scale + (flux - mean_flux_desired * nbins)/tau_flux
+        excess = flux - mean_flux_desired * nbins
+        if tau_flux != 0:
+            #Newton-Raphson
+            newscale = scale + excess/tau_flux
+        elif excess < 0:
+            #Everything is absorbed, so the scale is much too large. Start again from a small one.
+            newscale = 0
+        else:
+            #Changing the scale does nothing
+            break
         #We don't want the absorption to change sign and become emission;
         #0 is too far.
         if newscale <= 0:
@@ -90,7 +131,12 @@ def mean_flux(tau, mean_flux_desired, tol = 1e-6, pool=None, mask=None):
         #if there is a NaN in the data, the condition will be true and we will exit.
         if not abs(newscale - scale) > tol * newscale:
             assert not np.isnan(newscale)
+            #We may have stopped at the smallest scale allowed, or at infinity,
+            #instead of at the solution.
+            if abs(excess) > 10 * tol * nbins:
+                break
             return newscale
+    raise ValueError("No scaling of the optical depths gives a mean flux of %g (smallest optical depth: %g)" % (mean_flux_desired, np.min(tau)))
 
 def _batch_pdf(tau_batch, scale, bins):
     """Histogram counts of the flux for one batch of optical depths. The
@@ -248,7 +294,8 @@ def flux_power_3d(comm_nbodykit, tau, boxsize, mean_flux_desired=None, dk=None, 
             flux_power - flux power spectrum in `boxsize` units
             Note: The first row corresponds to k=0, so you can remove it later
     """
-    with CurrentMPIComm.enter(comm_nbodykit):
+    #If None, use the default nbodykit communicator.
+    with CurrentMPIComm.enter(comm_nbodykit) if comm_nbodykit is not None else contextlib.nullcontext():
         scale = 1.
         if mean_flux_desired is not None:
             scale = mean_flux(tau, mean_flux_desired)
@@ -278,8 +325,9 @@ def flux_power_3d(comm_nbodykit, tau, boxsize, mean_flux_desired=None, dk=None, 
                 mesh = cat.to_mesh(Nmesh=[nt, nt, nt], value='df', BoxSize=boxsize, resampler='tsc', compensated=True, interlaced=True)
 
             print(f'Calculating the 3D power spectrum for axis {i} | {datetime.now()}', flush=True)
-            los = [0, 0, 0]
-            los[i] = 1
+            #The line of sight is always the last axis of the mesh, whichever
+            #direction these sightlines have in the simulation.
+            los = [0, 0, 1]
             power = _3d_powerspectrum(mesh, boxsize=boxsize, los=los, dk=dk, Nmu=Nmu)
             #The units of the P(k,mu) is same as the `boxsize` argument
             if i==0:

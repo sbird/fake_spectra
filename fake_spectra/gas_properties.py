@@ -4,7 +4,8 @@ the neutral hydrogen density in *physical* atoms / cm^3
     Contains:
         GasProperties: converts reported code outputs to useful physical quantities.
                   get_temp: gets temperature from internal energy
-                  get_code_rhoH: gets the neutral density from the code
+                  get_code_rhoH: gets the total gas density from the code, in protons/cm^3
+                  get_interp_rhoH: gets the density each particle contributes to the interpolation
                   get_reproc_HI - Gets a corrected neutral hydrogen density,
                   so that we are neutral even for star forming gas.
 """
@@ -103,11 +104,36 @@ class GasProperties(object):
         return self.absnap.get_temp(part_type, segment=segment, units=self.units)
 
     def get_code_rhoH(self,part_type, segment):
-        """Convert density to physical atoms /cm^3: internal gadget density unit is h^2 (1e10 M_sun) / kpc^3"""
+        """Get the total gas density (including helium and metals) in physical protons/cm^3, ie, rho / m_p.
+        This is not the hydrogen number density: for that, multiply by the hydrogen mass fraction.
+        Internal gadget density unit is h^2 (1e10 M_sun) / kpc^3"""
         nH = self.absnap.get_data(part_type, "Density", segment=segment)
-        conv = np.float32(self.units.UnitDensity_in_cgs*self.hubble**2/(self.units.protonmass)*(1+self.redshift)**3)
         #Convert to physical
-        return nH*conv
+        return nH*self._get_density_conv()
+
+    def get_interp_rhoH(self, part_type, segment, smooth):
+        """Get the density to give each particle when interpolating it onto a sightline: m / h^3,
+        in physical protons/cm^3. smooth is h, from absnap.get_smooth_length.
+
+        This is not the Density in the snapshot. The SPH density is a sum over particles,
+            rho(x) = sum_j m_j / h_j^3 w(|x - x_j| / h_j)
+        where the kernel w has unit integral and reaches zero at h_j. The interpolation does this sum,
+        so it needs the part which comes from each particle alone, m_j / h_j^3. Density is the result
+        of the sum at the position of the particle, and so already includes all its neighbours.
+        Using it here would count them twice, and give each particle a mass
+            Density * h^3 = 3 N / (4 pi) m
+        for N neighbours: 8 m for the 33 neighbours usual with a cubic kernel, and 27 m for the 113 of a
+        quintic. Shrinking h corrects the mass only for one value of N, and makes the gas too clumpy.
+
+        Arepo cells do not overlap like this: h^3 is the cell volume, so m / h^3 is the same as Density.
+
+        Use get_code_rhoH for anything which depends on the physical state of the gas,
+        such as the temperature, self-shielding or ionisation."""
+        return self.absnap.get_mass(part_type, segment)/smooth**3*self._get_density_conv()
+
+    def _get_density_conv(self):
+        """Factor to convert a comoving density in internal units to physical protons/cm^3."""
+        return np.float32(self.units.UnitDensity_in_cgs*self.hubble**2/(self.units.protonmass)*(1+self.redshift)**3)
 
     def _code_neutral_fraction(self, part_type, segment):
         """Get the neutral fraction from the code"""
@@ -136,10 +162,11 @@ class GasProperties(object):
         #In reality, this should be about 90% of gas in cold clouds, so
         #we will overpredict the neutral fraction by a small amount.
         density = self.absnap.get_data(part_type, "Density", segment=segment)
-        conv = np.float32(self.units.UnitDensity_in_cgs*self.hubble**2/(self.units.protonmass)*(1+self.redshift)**3)
+        conv = self._get_density_conv()
         ind = np.where(density > self.PhysDensThresh/0.76/conv)
         if self.redshift_coverage:
-            ssnH0 = self._neutral_fraction(density[ind]*conv, 1e4)
+            #density * conv is the total gas density, but the fit needs hydrogen density.
+            ssnH0 = self._neutral_fraction(0.76*density[ind]*conv, 1e4)
             nH0[ind] = ssnH0
         else:
             nH0[ind] = 1.
@@ -163,9 +190,10 @@ class GasProperties(object):
         Returns:
                 rho_thresh in units of H atoms/cm^3
         """
-        #Some constants and unit systems
+        #The constants below are in the default Gadget units, whatever the units of this snapshot.
+        units = unitsystem.UnitSystem()
         #Internal velocity unit : 1 km/s in cm/s
-        UnitTime_in_s = (self.units.UnitLength_in_cm/self.units.UnitVelocity_in_cm_per_s)
+        UnitTime_in_s = (units.UnitLength_in_cm/units.UnitVelocity_in_cm_per_s)
         hy_mass = 0.76 # Primordial Hydrogen massfrac
 
         #Supernova timescale in s
@@ -184,7 +212,7 @@ class GasProperties(object):
 
         #This is the hard-coded "very high density" at which the cooling rate is computed
         #in the Gadget 2-phase SFR model.
-        rhoinf = 277.476 * self.units.UnitDensity_in_cgs*self.hubble**2
+        rhoinf = 277.476 * units.UnitDensity_in_cgs*self.hubble**2
         #The cooling time for cold clouds, as computed inside the Gadget star-forming model.
         tcool = 4.64419e-10 * UnitTime_in_s/self.hubble
 

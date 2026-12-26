@@ -2,11 +2,6 @@
 galactic halos. This is fundamentally a somewhat wooly idea, because absorbers and halos are not always closely associated!"""
 from __future__ import print_function
 import numpy as np
-try:
-    import numexpr as ne
-except ImportError:
-    #Non-essential
-    pass
 import matplotlib.pyplot as plt
 
 from . import subfindhdf
@@ -57,10 +52,9 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
             else:
                 mm = self.sub_mass
                 rr = np.array(self.sub_radii)
-        #physical cm from comoving kpc/h
-        cminkpch = self.units.UnitLength_in_cm/self.hubble/(1+self.red)
-        # Conversion factor from M_sun/kpc/h to g/cm
-        conv = self.units.UnitMass_in_g/1e10/cminkpch
+        # Conversion factor from M_sun/h over comoving internal length units (usually kpc/h) to physical g/cm.
+        # Both the mass and the radius are divided by h, so it cancels.
+        conv = self.units.SolarMass_in_g/self.units.UnitLength_in_cm*(1+self.red)
         #Units: grav is in cm^3 /g/s^-2
         #Define zero radius, zero mass halos as having zero virial velocity.
         rr[np.where(rr == 0)] = 1
@@ -68,10 +62,10 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
         return virial
 
     def min_halo_mass(self, minpart = 400):
-        """Min resolved halo mass in internal Gadget units (1e10 M_sun)"""
-        #This is rho_c in units of h^-1 1e10 M_sun (kpc/h)^-3
-        rhom = 2.78e+11* self.OmegaM / 1e10 / (1e3**3)
-        #Mass of an SPH particle, in units of 1e10 M_sun, x omega_m/ omega_b.
+        """Min resolved halo mass in internal Gadget units (usually 1e10 M_sun/h)"""
+        #This is the matter density in comoving internal units, usually 1e10 M_sun/h (kpc/h)^-3
+        rhom = self.units.rho_crit(1.) * self.OmegaM / self.units.UnitDensity_in_cgs
+        #Mass of an SPH particle, in internal units, x omega_m/ omega_b.
         try:
             target_mass = self.box**3 * rhom / self.npart[0]
         except AttributeError:
@@ -83,19 +77,20 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
     def load_halo(self):
         """Load a halo catalogue: note this will return some halos with zero radius.
            These are empty FoF groups and should not be a problem."""
-        SolarMass_in_g=1.989e33
+        mass_conv = self.units.UnitMass_in_g/self.units.SolarMass_in_g
         try:
             subs=subfindhdf.SubFindHDF5(self.base, self.num)
             #Get particle center of mass, use group catalogue.
             self.sub_cofm=subs.get_grp("GroupPos")
             #halo masses in M_sun/h: use M_200
-            self.sub_mass=subs.get_grp("Group_M_Crit200")*self.units.UnitMass_in_g/SolarMass_in_g
-            #r200 in kpc/h (comoving).
+            self.sub_mass=subs.get_grp("Group_M_Crit200")*mass_conv
+            #r200 in internal units, usually kpc/h (comoving).
             self.sub_radii = subs.get_grp("Group_R_Crit200")
             self.sub_vel = subs.get_grp("GroupVel")
             self.sub_sub_radii =  subs.get_sub("SubhaloHalfmassRad")
             self.sub_sub_cofm =  subs.get_sub("SubhaloPos")
-            self.sub_sub_mass =  subs.get_sub("SubhaloMass")
+            #Also in M_sun/h
+            self.sub_sub_mass =  subs.get_sub("SubhaloMass")*mass_conv
             self.sub_sub_index = subs.get_sub("SubhaloGrNr")
             self.sub_sub_vel = subs.get_sub("SubhaloVel")
         except IOError:
@@ -104,7 +99,7 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
     def assign_to_halo(self, zpos, halo_radii, halo_cofm):
         """
         Assign a list of lists of positions to halos, by finding the unique halo
-        within whose virial radius each position is.
+        within whose virial radius each position is. The box is periodic.
         """
         dists = []
         halos = []
@@ -117,10 +112,8 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
             for zzp in zpos[ii]:
                 proj_pos[ax] = zzp
                 #Is this within the virial radius of any halo?
-                try:
-                    dd = ne.evaluate("sum((halo_cofm - proj_pos)**2,axis=1)")
-                except NameError:
-                    dd = np.sum((halo_cofm - proj_pos)**2,axis=1)
+                dd = np.abs(halo_cofm - proj_pos)
+                dd = np.sum(np.minimum(dd, self.box - dd)**2, axis=1)
                 ind = np.where(dd < halo_radii**2)
                 #Should not be multiple close halos
                 # assert(np.size(ind) < 2)
@@ -201,14 +194,16 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
         return (halos, subhalos)
 
     def get_stellar_mass_function(self):
-        """Plot the galaxy stellar mass function for a snapshot."""
+        """Get the galaxy stellar mass function for a snapshot.
+        Returns: (stellar mass in M_sun, number density per comoving Mpc^3 per dex). Neither has factors of h."""
         subs=subfindhdf.SubFindHDF5(self.base, self.num)
-        stellar_mass = subs.get_grp("GroupMassType")[:,4]*1e10/0.7
+        stellar_mass = subs.get_grp("GroupMassType")[:,4]*(self.units.UnitMass_in_g/self.units.SolarMass_in_g/self.hubble)
         #Could also use subhalo stellar mass: they are similar
         #stellar_mass = subs.get_sub("SubhaloMassType")[:,4]
         bins = np.logspace(6,12)
         dlogM = np.diff(np.log10(bins[:2]))
-        volume = (25/0.7)**3
+        #Comoving Mpc^3
+        volume = (self.box*self.units.UnitLength_in_cm/3.085678e24/self.hubble)**3
         (gsmf,sm) = np.histogram(stellar_mass, bins=bins)
         sm = (sm[1:]+sm[:-1])/2.
         gsmf = gsmf/volume/dlogM
@@ -220,7 +215,8 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
         """
         #Find virial velocity
         (halo, _) = self.find_nearest_halo()
-        ind = np.where(halo[filt] > 0)
+        #No halo is -1
+        ind = np.where(halo[filt] >= 0)
         virial = self.virial_vel(halo[filt][ind])
         array = array[filt]
         #Make bins
@@ -248,7 +244,7 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
     def plot_Z_vs_mass(self,color="blue", color2="darkblue"):
         """Plot the correlation between mass and metallicity, with a fit"""
         (halo, _) = self.find_nearest_halo()
-        ind = np.where(halo > 0)
+        ind = np.where(halo >= 0)
         met = self.get_metallicity()[ind]
         mind = np.where(met > 1e-4)
         halo = halo[ind]
@@ -261,7 +257,7 @@ class HaloAssignedSpectra(ps.PlottingSpectra):
     def _plot_xx_vs_mass(self, xx, name = "xx", color="blue", color2="darkblue", log=True):
         """Helper function to plot something against virial velocity"""
         (halo, _) = self.find_nearest_halo()
-        ind = np.where(halo > 0)
+        ind = np.where(halo >= 0)
         halo = halo[ind]
         xx = xx[ind]
         virial = self.virial_vel(halo)+0.1

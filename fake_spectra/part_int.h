@@ -24,8 +24,8 @@
 class ParticleInterp: public LineAbsorption
 {
     public:
-        ParticleInterp(const int nbins_i, const double lambda, const double gamma, const double fosc, const double amumass, const double boxsize, const double velfac, const double atime, const double cofm[], const int axis[], const int NumLos, const int kernel, const double tautail):
-        LineAbsorption(lambda, gamma, fosc, amumass, velfac, boxsize, atime, kernel, tautail),
+        ParticleInterp(const int nbins_i, const double lambda, const double gamma, const double fosc, const double amumass, const double boxsize, const double velfac, const double cofm[], const int axis[], const int NumLos, const int kernel, const double tautail):
+        LineAbsorption(lambda, gamma, fosc, amumass, velfac, boxsize, kernel, tautail),
         nbins(nbins_i),nlos(NumLos),kernel(kernel),
         sort_los_table(cofm, axis, NumLos, boxsize)
         {
@@ -48,8 +48,5 @@ class ParticleInterp: public LineAbsorption
         const int kernel;
         IndexTable sort_los_table;
 };
-
-/*Convert the units of colden from atoms/(kpc/h)^2 to atoms (of species)/cm^2*/
-void convert_colden_units(double * colden, const int nbins, const double h100, const double atime, const double amumass);
 
 #endif

@@ -48,7 +48,8 @@ const VoigtTable voigt_table;
  * int_zlow^zhigh K(q) dz
  *
  * Normalized such that 4 pi int_{q < 1} K(q) q^2 dq = 1
- * (this matches the definition used in gadget for the smoothing length!)
+ * where the kernel reaches zero at q = 1, so h is the SmoothingLength in a gadget snapshot.
+ * A particle then has mass dens * h^3, so dens must be m / h^3, not the gas density.
  * and q^2 = (b^2 + z^2)/h^2, implying that (since int_{q<1} K(q) q^2 dq = 1/32)
  * we want a normalisation of 32/(4*pi)
  *
@@ -152,12 +153,12 @@ kern_frac_func get_kern_frac(const int kernel)
 
 //Factor of 1e5 in bfac converts from cm/s to km/s
 //Factor of 1e5 in voigt_fac converts from cm/s to km/s
-LineAbsorption::LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const double atime_i,const int kernel_i, const double tautail):
+LineAbsorption::LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail):
 tautail(tautail),
 sigma_a( sqrt(3.0*M_PI*SIGMA_T/8.0) * lambda  * fosc ),
 bfac( sqrt(2.0*BOLTZMANN/(amumass*PROTONMASS))/1e5 ),
 voigt_fac( gamma*lambda/(4.*M_PI)/1e5 ),
-velfac(velfac_i), vbox(boxsize*velfac_i), atime(atime_i),
+velfac(velfac_i), vbox(boxsize*velfac_i),
 kern_frac(get_kern_frac(kernel_i)),
 kernel(kernel_i)
 {

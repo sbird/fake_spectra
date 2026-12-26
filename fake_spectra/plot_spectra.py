@@ -31,19 +31,19 @@ class PlottingSpectra(spectra.Spectra):
             elem, ion, line - line profile to plot.
             spec_num - number of the spectrum, in the catalogue, to plot
             flux - if False, print tau, if True print e^-tau
+            offset - distance in km/s to move the spectrum to the right, rounded to the nearest pixel.
         """
         tau = self.get_tau(elem, ion, line, spec_num)
         peak = np.where(tau == np.max(tau))[0][0]
         szt = int(np.size(tau)/2)
-        tau_l = np.roll(tau, szt - peak+int(offset*self.dvbin))
+        tau_l = np.roll(tau, szt - peak+int(round(offset/self.dvbin)))
         xaxis = (np.arange(0,np.size(tau))-szt)*self.dvbin
         self.plot_spectrum_raw(tau_l,xaxis, xlims, flux, color=color,ls=ls)
         return peak
 
     def plot_spectrum_raw(self, tau,xaxis,xlims, flux=True, color="blue",ls="-"):
         """Plot an array of optical depths, centered on the largest point,
-           and marking the 90% velocity width.
-           offset: offset in km/s for the x-axis labels"""
+           and marking the 90% velocity width."""
         #Make sure we were handed a single spectrum
         assert np.size(np.shape(tau)) == 1
         if flux:
@@ -97,13 +97,12 @@ class PlottingSpectra(spectra.Spectra):
         #Get peculiar velocity along sightline
         ax = self.axis[num]-1
         vel = self.get_velocity(elem, ion)[num, :, ax]
-        #Adjust the axis offset.
-        vel -= vel[imax]-voff
-        #Convert pixel coordinates to offsets from peak
+        #Adjust the axis offset. This makes a copy, so that the stored velocity does not change.
+        vel = vel - vel[imax] + voff
+        #Convert pixel coordinates to offsets from peak in km/s, going the shortest way around the box.
         ind = np.ravel(ind)
-        coord = (ind - imax)*self.dvbin
-        coord[np.where(coord > self.nbins/2)] = coord - self.nbins
-        coord[np.where(coord < -self.nbins/2)] = coord + self.nbins
+        half = self.nbins//2
+        coord = ((ind - imax + half) % self.nbins - half)*self.dvbin
         for (cc, ii) in zip(coord, ind):
             x = np.linspace(cc/xscale,cc+vel[ii], npix)
             y = np.linspace(0,1,npix)

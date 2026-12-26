@@ -100,6 +100,24 @@ def test_heatingcooling_rate():
     assert LambdaNet > 0
     assert abs(LambdaNet/ 1.64834 - 1) < 1e-3
 
+def test_compton_cooling():
+    """In hot, very thin gas only Compton cooling matters. The rate per electron does not depend on density."""
+    redshift = 3.
+    helium = 0.24
+    ienergy = 1e5
+    #Electrons per gram for fully ionised gas
+    ne_per_gram = (1 - helium/2) / 1.67262e-24
+    tcmb = 2.7255*(1+redshift)
+    for cool in ("KWH", "Sherwood", "Nyx"):
+        rates = rate_network.RateNetwork(redshift=redshift, cool=cool)
+        for dens in (1e-9, 1e-8):
+            temp = rates.get_temp(dens, ienergy, helium=helium)
+            #4 sigma_T a k_B / (m_e c) T_CMB^4 is 5.41e-36 for T_CMB = 2.7 K, as in KWH 96.
+            expected = 5.41e-36 * (tcmb/2.7)**4 * (temp - tcmb) * ne_per_gram
+            assert abs(rates.get_cooling_rate(dens, ienergy, helium=helium) / expected - 1) < 2e-3
+        #Gas colder than the CMB is heated
+        assert rates.cool.InverseCompton(tcmb/2, redshift) < 0
+
 def testRateNetworkGas():
     """Test that the spline is working."""
     gasprop = ratenetworkspectra.RateNetworkGas(3, None, sf_neutral=False)

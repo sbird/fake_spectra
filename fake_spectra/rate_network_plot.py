@@ -3,7 +3,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("PDF")
 import matplotlib.pyplot as plt
-from rate_network import RateNetwork
+from .rate_network import RateNetwork
 
 def make_cont_plot(zfunc, rates, levels=None, title=""):
     """Helper function to make a contour plot."""
@@ -82,8 +82,8 @@ def hefracplot(zz=3):
         ne = rates.get_equilib_ne(gridd, gridt, helium=helium)
         nh = (1-helium) * gridd
         temp = rates.get_temp(np.median(gridd)*np.ones_like(gridt), gridt)
-        nhep = rates._nHep(nh, temp, ne)
-        nhepp = rates._nHepp(nh, temp, ne)
+        nhep = rates._nHep(nh, temp, ne/nh)
+        nhepp = rates._nHepp(nh, temp, ne/nh)
         return nhep/nhepp
 
     make_cont_plot(ratio, rates, title =r"$n_{He+}/n_{He++}$", levels=np.array([0.1, 0.25, 0.5, 1]))
