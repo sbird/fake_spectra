@@ -274,7 +274,15 @@ void LineAbsorption::add_tau_lines(double * tau, const long long stride, const i
   //Bin nearest the particle
   const int zmax = floor(vel/bintov);
   //The lines which have not yet reached tautail are the first nactive entries.
-  std::vector<int> active(nlines);
+  //This is on the stack because a small heap array can be placed on the same cache line as sigma_a or voigt_fac,
+  //which every thread reads. Writing to it then slows down all the other threads.
+  //NSTACK counts atomic lines, not sightlines. It matches the batch size in get_observer_tau: more lines use the heap.
+  const int NSTACK = 8;
+  int active_stack[NSTACK];
+  std::vector<int> active_heap;
+  if(nlines > NSTACK)
+      active_heap.resize(nlines);
+  int * active = nlines > NSTACK ? &active_heap[0] : active_stack;
   //Go from nearest the particle to half a box away, first forwards and then backwards.
   //After that we certainly want to stop as we will have wrapped around.
   //This means that damping wings which span a whole box will be cut off at the edges.
