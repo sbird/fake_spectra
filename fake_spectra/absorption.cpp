@@ -286,6 +286,7 @@ void LineAbsorption::add_tau_lines(double * tau, const long long stride, const i
   //Go from nearest the particle to half a box away, first forwards and then backwards.
   //After that we certainly want to stop as we will have wrapped around.
   //This means that damping wings which span a whole box will be cut off at the edges.
+  //For hydrogen spectra.py sets gamma to zero and adds the wings afterwards, so this affects only metals.
   for(int dir = 1; dir >= -1; dir -= 2)
   {
       int nactive = nlines;

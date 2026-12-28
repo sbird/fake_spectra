@@ -84,6 +84,7 @@ import sys
 import threading
 import h5py
 import numpy as np
+from scipy.special import wofz
 import pytest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -902,6 +903,68 @@ def test_voronoi_tau_box_edge():
     assert np.min(taus[0]) > 0
     np.testing.assert_allclose(taus[0], np.mean(taus[0]), rtol=1e-3)
     np.testing.assert_allclose(taus[1], np.mean(taus[0]), rtol=1e-3)
+
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+@pytest.mark.parametrize("nbins", [1000, 1001])
+def test_hydrogen_wings(kernel, nbins):
+    """Check the damping wings of a strong hydrogen absorber against the Voigt profile summed over periodic images."""
+    spec = fake_spectra_object([0, 1], kernel)
+    #Much wider than the thermal core
+    spec.box = 1000.
+    (spec.nbins, spec.dvbin) = (nbins, spec.box/nbins)
+    data = spec.snapshot_set.data
+    data["Velocity"][:] = 0
+    data["Temperature"][:] = 1e4
+    #One cell, which for the voronoi kernel is the whole box.
+    #Make the others much narrower than the thermal broadening.
+    if kernel != 2:
+        spec.snapshot_set.get_smooth_length = lambda _, segment: np.full(1, 0.5)
+    data["Density"][:] = 1e18
+    for ll in (1215, 1025):
+        line = spec.lines[("H", 1)][ll]
+        tau = spec.compute_spectra("H", 1, ll, True)[0]
+        #Same total absorption
+        spec.turn_off_selfshield = True
+        gauss = spec.compute_spectra("H", 1, ll, True)[0]
+        spec.turn_off_selfshield = False
+        np.testing.assert_allclose(np.sum(tau), np.sum(gauss), rtol=1e-10)
+        if kernel == 2:
+            continue
+        btherm = np.sqrt(2*1.3806504e-16*1e4/(spec.lines.get_mass("H")*1.67262178e-24))/1e5
+        aa = line.gamma_X*line.lambda_X*1e-13/(4*np.pi)/btherm
+        vel = (np.arange(nbins)+0.5)*spec.dvbin - data["Position"][0, 0]
+        nimage = 2000
+        images = np.arange(-nimage, nimage+1)*spec.box
+        voigt = np.sum(wofz((vel[:, np.newaxis] - images)/btherm + 1j*aa).real, axis=1)
+        #Images further away than this, where the profile is a/(sqrt(pi) u^2)
+        voigt += 2*aa/np.sqrt(np.pi)*(btherm/spec.box)**2/(nimage+0.5)
+        expected = voigt*np.sum(tau)/np.sum(voigt)
+        assert np.min(expected) > 1e-3
+        #Mostly the finite width of the kernel in the core
+        np.testing.assert_allclose(tau, expected, rtol=1e-2)
+        far = np.min(np.abs(vel[:, np.newaxis] - spec.box*np.array([0, 1])), axis=1) > 8*btherm
+        assert np.any(far)
+        #Without the wings there is nothing here
+        assert np.max(gauss[far]) < 1e-3*np.min(expected)
+
+def test_hydrogen_wings_segments():
+    """Check the wings do not depend on how the snapshot is divided, and that metal lines still do their own."""
+    (one, many) = [fake_spectra_object(splits, 0) for splits in ([0, 10], [0, 3, 3, 7, 10])]
+    for spec in (one, many):
+        (spec.nbins, spec.dvbin) = (200, spec.box/200)
+        spec.snapshot_set.data["Density"] *= 1e15
+    np.testing.assert_allclose(one.compute_spectra("H", 1, 1215, True), many.compute_spectra("H", 1, 1215, True), rtol=1e-10)
+    gammas = []
+    interp = one._do_interpolation_work
+    def record(*args, **kwargs):
+        gammas.append(args[6].gamma_X)
+        return interp(*args, **kwargs)
+    one._do_interpolation_work = record
+    one.compute_spectra("H", 1, 1215, True)
+    one.compute_spectra("C", 4, 1548, True)
+    assert gammas == [0, one.lines[("C", 4)][1548].gamma_X]
+    #The table of lines should not change
+    assert one.lines[("H", 1)][1215].gamma_X > 0
 
 def test_find_all_particles():
     """Check we find the particles in every segment"""

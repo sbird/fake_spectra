@@ -1,6 +1,7 @@
 """Some utility functions for the spectra."""
 import os
 import numpy as np
+import scipy.fft
 from scipy.ndimage import gaussian_filter1d
 
 def cpu_count():
@@ -16,6 +17,29 @@ def cpu_count():
         return len(os.sched_getaffinity(0))
     except AttributeError:
         return os.cpu_count() or 1
+
+def lorentzian_convolve(tau, width, nchunk=4096):
+    """Convolve each row of tau with a periodic Lorentzian, in place.
+
+    A Voigt profile is a Gaussian, whose width depends on the temperature, convolved with a Lorentzian whose
+    width in velocity, gamma lambda / 4 pi, is a property of the line. So the Lorentzian is the same for every particle, and one
+    convolution of the total gives the damping wings of all of them. The Fourier transform of a
+    Lorentzian with half width w is exp(-|k| w), and the discrete transform sums over periodic images of the box.
+
+    This needs the absorption to be resolved by the pixels: the wings of a line much narrower than a pixel
+    oscillate between neighbouring pixels.
+    Arguments:
+        tau - array of shape (nspectra, nbins)
+        width - half width at half maximum of the Lorentzian, in pixels.
+        nchunk - number of spectra to transform at once, to limit the memory used."""
+    nbins = tau.shape[1]
+    lorentz = np.exp(-2*np.pi*width*scipy.fft.rfftfreq(nbins))
+    for start in range(0, tau.shape[0], nchunk):
+        tauk = scipy.fft.rfft(tau[start:start+nchunk], axis=1, workers=cpu_count())
+        tauk *= lorentz
+        conv = scipy.fft.irfft(tauk, n=nbins, axis=1, workers=cpu_count(), overwrite_x=True)
+        #Roundoff from a strong absorber may make an empty pixel slightly negative
+        tau[start:start+nchunk] = np.maximum(conv, 0)
 
 def res_corr(flux, dvbin, fwhm=8):
     """

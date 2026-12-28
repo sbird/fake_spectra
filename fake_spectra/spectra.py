@@ -160,7 +160,9 @@ class Spectra:
         self.minwidth = 500.
         #Stopping criterion for optical depth: if a particle is adding less
         #than this to a pixel, stop the integration.
-        #For metal lines a value 1000 times smaller than this is used: see _do_interpolation_work.
+        #For metal lines a value 10^6 times smaller than this is used: see _do_interpolation_work.
+        #For hydrogen this only affects the thermal core of the line, as the damping wings are added
+        #to the finished spectrum: see _add_damping_wings.
         self.tautail = 1e-7
         try:
             self.snapshot_set = absn.AbstractSnapshotFactory(num, base, comm=self.comm)
@@ -706,6 +708,12 @@ class Spectra:
             line = [self._find_line(elem, ion, ll1) for ll1 in ll]
         else:
             line = self._find_line(elem, ion, ll)
+        if get_tau and self._use_fourier_wings(elem):
+            #Only the thermal broadening is done for each particle: compute_spectra adds the wings.
+            if isinstance(line, list):
+                line = [line_data.Line(ll1.lambda_X, ll1.fosc_X, 0.) for ll1 in line]
+            else:
+                line = line_data.Line(line.lambda_X, line.fosc_X, 0.)
         (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
         if amumass is False:
             shape = (np.shape(self.cofm)[0], self.nbins)
@@ -713,6 +721,18 @@ class Spectra:
                 shape = (len(line),) + shape
             return np.zeros(shape)
         return self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, get_tau)
+
+    def _use_fourier_wings(self, elem):
+        """Whether to add the damping wings to the finished spectrum, instead of for each particle.
+        This needs the lines to be resolved by the pixels. Metal lines are narrow and may not be, so only do it for hydrogen."""
+        return elem == "H" and not self.turn_off_selfshield
+
+    def _add_damping_wings(self, tau, line):
+        """Add the damping wings to the optical depth of a single line, in place. tau should be the sum over
+        all particles, computed with only thermal broadening. See spec_utils.lorentzian_convolve."""
+        #Half width of the Lorentzian in km/s. lambda_X is in Angstrom, so 1e-8 for cm and 1e-5 for km/s.
+        width = line.gamma_X*line.lambda_X*1e-8/(4*np.pi)/1e5
+        spec_utils.lorentzian_convolve(tau, width/(self.box*self.velfac/self.nbins))
 
     def _find_line(self, elem, ion, ll):
         """Get the data for a line. If ion is -1, find the line from any ion of this element:
@@ -1019,6 +1039,9 @@ class Spectra:
 
         If ll is a tuple, compute the optical depth for each of these lines.
         The result then has an extra leading axis, for the line.
+
+        For hydrogen the damping wings are periodic: they include absorption from every periodic image of the box.
+        For metals the wings of each particle stop half a box away from it, or when they are smaller than tautail.
         """
         #Get array sizes
         nsegments = self._get_n_interp_segments()
@@ -1030,7 +1053,14 @@ class Spectra:
             #Add new file
             result += tresult
             del tresult
-        return self._sum_over_ranks(result)
+        result = self._sum_over_ranks(result)
+        if get_tau and self._use_fourier_wings(elem):
+            if isinstance(ll, tuple):
+                for (tau, ll1) in zip(result, ll):
+                    self._add_damping_wings(tau, self._find_line(elem, ion, ll1))
+            else:
+                self._add_damping_wings(result, self._find_line(elem, ion, ll))
+        return result
 
     def _sum_over_ranks(self, result):
         """Each rank constructs a portion of the spectrum from its own particles. Add all the portions.
