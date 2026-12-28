@@ -20,7 +20,7 @@ def load_savefile(self,savefile=None):
 def _interpolate_single_file(self,fn, elem, ion, ll, get_tau):
 def _read_particle_data(self,fn, elem, ion, get_tau):
 def _do_interpolation_work(self,pos, vel, elem_den, temp, hh, amumass, line, get_tau):
-def _vel_single_file(self,fn, elem, ion):
+def _colden_vel_temp_single_file(self,fn, elem, ion):
 def _temp_single_file(self,fn, elem, ion):
 def compute_spectra(self,elem, ion, ll, get_tau):
 def get_mass_frac(self,elem, data, ind):
@@ -750,9 +750,10 @@ def test_colden_velocity_temp(kernel, species):
         for (res, sep, both) in zip(result, again, spec.get_colden_velocity_temp(*species)):
             assert res is sep and res is both
 
+@pytest.mark.parametrize("func", ["get_colden_velocity_temp", "get_velocity"])
 @pytest.mark.parametrize("kernel", [0, 2])
-def test_colden_velocity_temp_one_read(kernel):
-    """Check that finding all three quantities reads the velocity of each segment, and interpolates it, only once."""
+def test_colden_velocity_temp_one_read(kernel, func):
+    """Check that finding all three quantities, or just the velocity, reads the velocity of each segment, and interpolates it, only once."""
     splits = [0, 3, 7, 10]
     spec = fake_spectra_object(splits, kernel)
     (reads, interps) = ([], [])
@@ -765,7 +766,9 @@ def test_colden_velocity_temp_one_read(kernel):
         return interp(*args, **kwargs)
     spec.snapshot_set.get_peculiar_velocity = count_read
     spec._do_interpolation_work = count_interp
-    spec.get_colden_velocity_temp("H", 1)
+    getattr(spec, func)("H", 1)
+    #The column density is stored, so this should not interpolate again.
+    spec.get_col_density("H", 1)
     assert reads == [0, 1, 2]
     #The voronoi kernel uses every segment at once
     assert len(interps) == (1 if kernel == 2 else 3)

@@ -1167,23 +1167,10 @@ class Spectra:
             ntau = ntau[number, :]
         return ntau
 
-    def _vel_single_file(self, fn, elem, ion):
-        """Get the column density weighted interpolated velocity field for a single file"""
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
-        if amumass is False:
-            return np.zeros([np.shape(self.cofm)[0], self.nbins, 3], dtype=np.float32)
-        line = self.lines[("H", 1)][1215]
-        vv = np.empty([np.shape(self.cofm)[0], self.nbins, 3], dtype=np.float32)
-        phys = self.dvbin/self.velfac*self.rscale
-        for ax in (0, 1, 2):
-            #This is already the physical peculiar velocity: see get_peculiar_velocity.
-            vv[:, :, ax] = self._do_interpolation_work(pos, vel, elem_den*vel[:, ax]/phys, temp, hh, amumass, line, False)
-        return vv
-
     def _get_mass_weight_quantity(self, func, elem, ion):
         """
         Helper function to get a mass weighted quantity, which reduces code duplication.
-        func should be something like _vel_single_file above (for velocity)
+        func should be something like _temp_single_file below (for temperature)
         and have the signature func(file, elem, ion)
         """
         nsegments = self._get_n_interp_segments()
@@ -1199,12 +1186,7 @@ class Spectra:
         result = self._sum_over_ranks(result)
         den = self.get_density(elem, ion)
         den[np.where(den == 0.)] = 1
-        try:
-            result /= den
-        except ValueError:
-            #Broadcasting can't handle velocity as it is 3d/1d
-            for ax in range(3):
-                result[:, :, ax] /= den
+        result /= den
         return result
 
     def get_velocity(self, elem, ion):
@@ -1214,7 +1196,9 @@ class Spectra:
             self._really_load_array((elem, ion), self.velocity, "velocity")
             return self.velocity[(elem, ion)]
         except KeyError:
-            velocity = self._get_mass_weight_quantity(self._vel_single_file, elem, ion)
+            #This finds every component, and the column density to weight by, in a single pass.
+            (colden, velocity, _) = self._compute_colden_velocity_temp(elem, ion)
+            self.colden.setdefault((elem, ion), colden)
             self.velocity[(elem, ion)] = velocity
             return velocity
 
