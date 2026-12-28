@@ -133,7 +133,7 @@ class GasProperties(object):
 
     def _get_density_conv(self):
         """Factor to convert a comoving density in internal units to physical protons/cm^3."""
-        return np.float32(self.units.UnitDensity_in_cgs*self.hubble**2/(self.units.protonmass)*(1+self.redshift)**3)
+        return self.units.UnitDensity_in_cgs*self.hubble**2/self.units.protonmass*(1+self.redshift)**3
 
     def _code_neutral_fraction(self, part_type, segment):
         """Get the neutral fraction from the code"""

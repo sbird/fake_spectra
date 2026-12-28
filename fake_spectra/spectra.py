@@ -711,7 +711,7 @@ class Spectra:
             shape = (np.shape(self.cofm)[0], self.nbins)
             if isinstance(line, list):
                 shape = (len(line),) + shape
-            return np.zeros(shape, dtype=np.float32)
+            return np.zeros(shape)
         return self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, get_tau)
 
     def _find_line(self, elem, ion, ll):
@@ -1037,8 +1037,8 @@ class Spectra:
         This is collective, so must be called by every rank."""
         if self.MPI is None:
             return result
-        # Make sure the data is contiguous in memory
-        result = np.ascontiguousarray(result, np.float32)
+        # Make sure the data is contiguous in memory, and has the same type on every rank
+        result = np.ascontiguousarray(result, np.float64)
         self.comm.Allreduce(self.MPI.IN_PLACE, result, op=self.MPI.SUM)
         return result
 
@@ -1159,8 +1159,8 @@ class Spectra:
             self._really_load_array((elem, ion), self.tau_obs, "tau_obs")
             ntau = self.tau_obs[(elem, ion)]
         except KeyError:
-            #Compute tau for each line. compute_spectra is float32, so there is
-            #no point storing this in double: it is the largest array we make.
+            #Compute tau for each line. This is stored in single precision
+            #to save memory: it is the largest array we make.
             lines = tuple(self.lines[(elem, ion)].keys())
             nlines = len(lines)
             tau = np.zeros([nlines, self.NumLos, self.nbins], dtype=np.float32)
@@ -1242,7 +1242,7 @@ class Spectra:
         """Get the density weighted interpolated temperature field for a single file"""
         (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
         if amumass is False:
-            return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
+            return np.zeros([np.shape(self.cofm)[0], self.nbins])
         line = self.lines[("H", 1)][1215]
         phys = self.dvbin/self.velfac*self.rscale
         temp = self._do_interpolation_work(pos, vel, elem_den*temp/phys, temp, hh, amumass, line, False)
@@ -1297,12 +1297,12 @@ class Spectra:
         (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
         shape = (np.shape(self.cofm)[0], self.nbins)
         if amumass is False:
-            return (np.zeros(shape), np.zeros(shape + (3,), dtype=np.float32), np.zeros(shape))
+            return (np.zeros(shape), np.zeros(shape + (3,)), np.zeros(shape))
         #The line is not used for column densities
         line = self.lines[("H", 1)][1215]
         result = self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, False, weighted=True)
-        #Copy, so that we do not keep the whole array. The types are the same as from the separate functions.
-        return (result[:, :, 0].copy(), result[:, :, 1:4].astype(np.float32), result[:, :, 4].copy())
+        #Copy, so that we do not keep the whole array.
+        return (result[:, :, 0].copy(), result[:, :, 1:4].copy(), result[:, :, 4].copy())
 
     def _densweightdens(self, fn, elem, ion):
         """Get the density weighted interpolated density field for a single file"""
@@ -1310,7 +1310,7 @@ class Spectra:
         #so ask for both from a single read.
         (pos, vel, elem_den, temp, hh, amumass, species_den) = self._read_interp_data(fn, elem, ion, True, get_species_den=True)
         if amumass is False:
-            return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
+            return np.zeros([np.shape(self.cofm)[0], self.nbins])
         line = self.lines[("H", 1)][1215]
         phys = self.dvbin/self.velfac*self.rscale
         dens = self._do_interpolation_work(pos, vel, (elem_den/phys)*(species_den/self.rscale), temp, hh, amumass, line, False)
