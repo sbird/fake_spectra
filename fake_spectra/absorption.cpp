@@ -230,10 +230,15 @@ void LineAbsorption::add_colden_particle(double * colden, const int nbins, const
 
 void LineAbsorption::add_tau_particle(double * tau, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth)
 {
-  add_tau_particle(tau, 0, 1, nbins, dr2, dens, ppos, pvel, temp, smooth);
+  add_tau_lines(tau, 0, 1, nbins, dr2, dens, ppos, pvel, temp, smooth);
 }
 
-void LineAbsorption::add_tau_particle(double * tau, const long long stride, const int nlines, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth)
+void LineAbsorption::add_tau_particle(double * tau, const long long stride, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth)
+{
+  add_tau_lines(tau, stride, sigma_a.size(), nbins, dr2, dens, ppos, pvel, temp, smooth);
+}
+
+void LineAbsorption::add_tau_lines(double * tau, const long long stride, const int nlines, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth)
 {
   /* Velocity of particle parallel to los: pos in kpc/h comoving
      to vel in km/s physical. Note that gadget velocities come comoving,

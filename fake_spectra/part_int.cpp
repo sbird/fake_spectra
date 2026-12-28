@@ -45,9 +45,9 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
           const double ppos = Pos[3*ipart+axis-1];
           const double pvel = Vel[3*ipart+axis-1];
           if(kernel == VORONOI_MESH)
-              add_tau_particle(tau_loc, stride, nlines, nbins, arr2[2*ind], Dens[ipart], ppos, pvel, temp[ipart], arr2[2*ind+1]);
+              add_tau_particle(tau_loc, stride, nbins, arr2[2*ind], Dens[ipart], ppos, pvel, temp[ipart], arr2[2*ind+1]);
           else
-              add_tau_particle(tau_loc, stride, nlines, nbins, dr2, Dens[ipart], ppos, pvel, temp[ipart], h[ipart]);
+              add_tau_particle(tau_loc, stride, nbins, dr2, Dens[ipart], ppos, pvel, temp[ipart], h[ipart]);
         }  /*Loop over list of particles near LOS*/
     } /* Loop over LOS*/
     return;

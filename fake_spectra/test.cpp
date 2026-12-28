@@ -643,7 +643,7 @@ BOOST_AUTO_TEST_CASE(check_add_tau_lines)
         const double dr2 = kernels[kk] == VORONOI_MESH ? 40 : 100;
         std::vector<double> together(nlines*nbins, 0.);
         LineAbsorption all(nlines, lambda, gamma, fosc, 1., velfac, boxsize, kernels[kk], 1e-7);
-        all.add_tau_particle(&together[0], nbins, nlines, nbins, dr2, 1e12, 42., 13., temps[tt], 60.);
+        all.add_tau_particle(&together[0], nbins, nbins, dr2, 1e12, 42., 13., temps[tt], 60.);
         for(int l = 0; l < nlines; ++l)
         {
             std::vector<double> single(nbins, 0.);

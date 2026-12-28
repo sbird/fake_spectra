@@ -56,9 +56,12 @@ class LineAbsorption
         void add_tau_particle(double * tau, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth);
         /* As above, but for every line passed to the constructor, evaluating the kernel only once.
          * The spectrum for line l starts at tau[l*stride]. The version above is for the first line only.*/
-        void add_tau_particle(double * tau, const long long stride, const int nlines, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth);
+        void add_tau_particle(double * tau, const long long stride, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth);
 
     private:
+        /* Does the work for add_tau_particle, for the first nlines lines.
+         * nlines must not be larger than the number of lines passed to the constructor.*/
+        void add_tau_lines(double * tau, const long long stride, const int nlines, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth);
         /* Threshold of tau below which we stop computing profiles.
          * Note that because this is for each particle, it should be fairly small.*/
         const double tautail;

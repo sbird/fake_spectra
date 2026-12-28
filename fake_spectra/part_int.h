@@ -26,7 +26,7 @@ class ParticleInterp: public LineAbsorption
     public:
         ParticleInterp(const int nbins_i, const int nlines, const double lambda[], const double gamma[], const double fosc[], const double amumass, const double boxsize, const double velfac, const double cofm[], const int axis[], const int NumLos, const int kernel, const double tautail):
         LineAbsorption(nlines, lambda, gamma, fosc, amumass, velfac, boxsize, kernel, tautail),
-        nbins(nbins_i),nlines(nlines),nlos(NumLos),kernel(kernel),
+        nbins(nbins_i),nlos(NumLos),kernel(kernel),
         sort_los_table(cofm, axis, NumLos, boxsize)
         {
         }
@@ -56,7 +56,6 @@ class ParticleInterp: public LineAbsorption
          * Vel and temp are only used if weighted is true.*/
         void interpolate_colden(double * colden, const bool weighted, const double Pos[], const double Vel[], const double Dens[], const double temp[], const double h[], const long long npart);
         const int nbins;
-        const int nlines;
         const int nlos;
         const int kernel;
         IndexTable sort_los_table;
