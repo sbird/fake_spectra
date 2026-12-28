@@ -1161,15 +1161,19 @@ class Spectra:
         except KeyError:
             #Compute tau for each line. compute_spectra is float32, so there is
             #no point storing this in double: it is the largest array we make.
-            nlines = len(self.lines[(elem, ion)])
+            lines = tuple(self.lines[(elem, ion)].keys())
+            nlines = len(lines)
             tau = np.zeros([nlines, self.NumLos, self.nbins], dtype=np.float32)
             #Maximum tau in each spectra with each line,
             #after convolving with a Gaussian for instrumental broadening.
             #Convolve one line at a time, so we never need a second copy of the whole array.
             maxtaus = np.empty([nlines, self.NumLos])
+            #Lines computed together share the kernel evaluations, but are in double precision
+            #until they are done. Some ions have many lines, so limit the memory by doing a few at a time.
+            nbatch = 8
+            for start in range(0, nlines, nbatch):
+                tau[start:start+nbatch] = self.compute_spectra(elem, ion, lines[start:start+nbatch], True)
             for ll in range(nlines):
-                line = list(self.lines[(elem, ion)].keys())[ll]
-                tau[ll, :, :] = self.compute_spectra(elem, ion, line, True)
                 maxtaus[ll, :] = np.max(spec_utils.res_corr(tau[ll], self.dvbin, self.spec_res), axis=-1)
             #Array for line indices
             ntau = np.empty([self.NumLos, self.nbins], dtype=np.float32)

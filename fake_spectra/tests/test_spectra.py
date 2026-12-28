@@ -846,6 +846,46 @@ def test_tau_lines_stored():
         with pytest.raises(KeyError):
             spec.get_tau("H", ion, (1215, 1548))
 
+#CIV has two lines, and FeII more than are computed together.
+@pytest.mark.parametrize("species", [("C", 4), ("Fe", 2)])
+@pytest.mark.parametrize("kernel", [0, 2])
+def test_observer_tau(species, kernel):
+    """Check that the observer tau is the strongest line which is not saturated, comparing to each line computed alone."""
+    spec = fake_spectra_object([0, 3, 10], kernel)
+    #A sightline through the cells, and for the tophat kernel another near their edge
+    spec.cofm = np.array([[50., 50., 50.], [50., 50., 50. if kernel == 2 else 69.]])
+    spec.axis = np.array([1, 1], dtype=np.int32)
+    (spec.NumLos, spec.spec_res, spec.tau_obs) = (2, 0, {})
+    metals = spec.snapshot_set.data["GFM_Metals"]
+    metals[:, spec.species.index("Fe")] = 0.1
+    interps = []
+    interp = spec._do_interpolation_work
+    def count_interp(*args, **kwargs):
+        interps.append(args[6])
+        return interp(*args, **kwargs)
+    spec._do_interpolation_work = count_interp
+    lines = tuple(spec.lines[species])
+    #Scale so that the strongest line has a maximum optical depth of 10
+    strongest = max(np.max(spec.compute_spectra(*species, ll, True)) for ll in lines)
+    spec.snapshot_set.data["Density"] *= 10/strongest
+    taus = np.array([spec.compute_spectra(*species, ll, True) for ll in lines])
+    interps.clear()
+    result = spec.get_observer_tau(*species)
+    #Every line once for each segment, sharing the interpolation
+    nseg = 1 if kernel == 2 else 2
+    assert sum(len(line) for line in interps) == nseg*len(lines)
+    assert len(interps) == nseg*np.ceil(len(lines)/8)
+    for ii in range(2):
+        maxtau = np.max(taus[:, ii], axis=-1)
+        good = np.where((maxtau > 0.1)*(maxtau < 3))[0]
+        if len(good) > 0:
+            best = good[np.argmax(maxtau[good])]
+        else:
+            visible = np.where(maxtau > 0.1)[0]
+            best = visible[np.argmin(maxtau[visible])]
+        np.testing.assert_allclose(result[ii], taus[best, ii], rtol=1e-5)
+    np.testing.assert_array_equal(spec.get_observer_tau(*species, number=1), result[1])
+
 def test_voronoi_tau_box_edge():
     """Check that a cell which starts exactly at the edge of the box absorbs like any other.
     With uniform gas on a regular grid every pixel should have the same optical depth, wherever the grid starts."""
