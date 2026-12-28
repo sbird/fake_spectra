@@ -93,6 +93,9 @@ Note that num is padded with zeros to three characters, so passing '40' will res
 Column densities can be generated for arbitrary ions with the method get_col_density(elem, ion)
 For neutral gas, pass ion 1. For the sum of all ionic species, pass ion -1.
 
+The column density weighted velocity and temperature in each pixel are found with get_velocity(elem, ion) and get_temp(elem, ion).
+If you want all three, get_colden_velocity_temp(elem, ion) returns a tuple of the column density, velocity and temperature.
+
 Optical depths can be generated for arbitrary lines with the method get_tau(elem, ion, line)
 Line data is loaded from a copy of atom.dat taken from VPFIT.
 

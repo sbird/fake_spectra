@@ -1236,6 +1236,13 @@ class Spectra:
             self.temp[(elem, ion)] = temp
             return temp
 
+    def get_colden_velocity_temp(self, elem, ion):
+        """Get the column density, and the column density weighted velocity and temperature, in each pixel for a given species.
+        Returns a tuple of the same arrays as (get_col_density(elem, ion), get_velocity(elem, ion), get_temp(elem, ion)).
+        They are also stored, so later calls to those functions, and save_file, will use them.
+        """
+        return (self.get_col_density(elem, ion), self.get_velocity(elem, ion), self.get_temp(elem, ion))
+
     def _densweightdens(self, fn, elem, ion):
         """Get the density weighted interpolated density field for a single file"""
         #The species density must be on the same particles as the ionic density,

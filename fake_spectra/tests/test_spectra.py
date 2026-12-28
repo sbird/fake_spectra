@@ -729,6 +729,38 @@ def test_voronoi_segments():
     for func in ("get_density", "get_temp", "get_velocity", "get_dens_weighted_density"):
         np.testing.assert_allclose(getattr(one, func)("H", 1), getattr(many, func)("H", 1), rtol=1e-5)
 
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+@pytest.mark.parametrize("species", [("H", 1), ("H", -1), ("C", 4)])
+def test_colden_velocity_temp(kernel, species):
+    """Check that finding the column density, velocity and temperature together
+    is the same as finding them separately, and that all three are stored."""
+    for splits in ([0, 10], [0, 3, 3, 7, 10]):
+        separate = fake_spectra_object(splits, kernel)
+        expected = (separate.get_col_density(*species), separate.get_velocity(*species), separate.get_temp(*species))
+        spec = fake_spectra_object(splits, kernel)
+        result = spec.get_colden_velocity_temp(*species)
+        assert len(result) == 3
+        for (res, exp) in zip(result, expected):
+            assert np.max(np.abs(exp)) > 0
+            assert (res.shape, res.dtype) == (exp.shape, exp.dtype)
+            np.testing.assert_allclose(res, exp, rtol=1e-5)
+        #They should be stored, so that there is no need to read the snapshot again.
+        spec.snapshot_set = None
+        again = (spec.get_col_density(*species), spec.get_velocity(*species), spec.get_temp(*species))
+        for (res, sep, both) in zip(result, again, spec.get_colden_velocity_temp(*species)):
+            assert res is sep and res is both
+
+@pytest.mark.parametrize("stored", ["get_col_density", "get_velocity", "get_temp"])
+def test_colden_velocity_temp_stored(stored):
+    """Check that quantities which were already computed are kept."""
+    spec = fake_spectra_object([0, 3, 10], 0)
+    before = getattr(spec, stored)("H", 1)
+    result = spec.get_colden_velocity_temp("H", 1)
+    assert any(before is res for res in result)
+    expected = fake_spectra_object([0, 3, 10], 0).get_colden_velocity_temp("H", 1)
+    for (res, exp) in zip(result, expected):
+        np.testing.assert_allclose(res, exp, rtol=1e-5)
+
 def test_voronoi_tau_box_edge():
     """Check that a cell which starts exactly at the edge of the box absorbs like any other.
     With uniform gas on a regular grid every pixel should have the same optical depth, wherever the grid starts."""
