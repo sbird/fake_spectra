@@ -695,30 +695,37 @@ class Spectra:
         #With the voronoi kernel and MPI, every rank gets every cell near any sightline, although it only
         #interpolates its own share of the sightlines. The next step, if this takes too much memory,
         #would be to send each rank only the cells its sightlines need.
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
-        if amumass is False:
-            return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
-        if get_tau:
-            #Allow us to compute absorption profiles assuming all
-            #of one element is in the absorbing state
-            if ion == -1:
-                #Slight hack: try every ion in turn until we find the one with this line
-                for ii in range(8):
-                    try:
-                        line = self.lines[(elem, ii)][ll]
-                    except KeyError:
-                        continue
-                    break
-            else:
-                line = self.lines[(elem, ion)][ll]
-        else:
+        #Find the lines first, so that asking for one we do not have is an error before we read anything.
+        if not get_tau:
             #If get_tau is false, we don't use the line data
             #(only the density), so we can set this as we like.
             #Setting something makes writing the interfaces easier,
             #because C doesn't have default arguments.
             line = self.lines[("H", 1)][1215]
-        # print(pos.shape, vel.shape, elem_den.shape, temp.shape, hh.shape, amumass)
+        elif isinstance(ll, tuple):
+            line = [self._find_line(elem, ion, ll1) for ll1 in ll]
+        else:
+            line = self._find_line(elem, ion, ll)
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
+        if amumass is False:
+            shape = (np.shape(self.cofm)[0], self.nbins)
+            if isinstance(line, list):
+                shape = (len(line),) + shape
+            return np.zeros(shape, dtype=np.float32)
         return self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, get_tau)
+
+    def _find_line(self, elem, ion, ll):
+        """Get the data for a line. If ion is -1, find the line from any ion of this element:
+        this allows us to compute absorption profiles assuming all of the element is in the absorbing state."""
+        if ion != -1:
+            return self.lines[(elem, ion)][ll]
+        #Slight hack: try every ion in turn until we find the one with this line
+        for ii in range(8):
+            try:
+                return self.lines[(elem, ii)][ll]
+            except KeyError:
+                continue
+        raise KeyError("No ion of %s has a line at %s" % (elem, ll))
 
     def _read_particle_data(self, fn, elem, ion, get_tau, get_species_den=False):
         """Read the particle data for a single interpolation.
@@ -845,12 +852,17 @@ class Spectra:
     def _do_interpolation_work(self, pos, vel, elem_den, temp, hh, amumass, line, get_tau, weighted=False):
         """Run the interpolation on some pre-determined arrays, spat out by _read_particle_data.
         If weighted is True, get_tau is ignored and the result has an extra trailing axis of length 5:
-        the column density multiplied by (1, vx, vy, vz, temp). The kernel is evaluated once for all of them."""
+        the column density multiplied by (1, vx, vy, vz, temp). The kernel is evaluated once for all of them.
+        If line is a list of lines, get_tau must be True and the result has an extra leading axis with
+        the optical depth for each line. Again the kernel is evaluated once for all of them."""
         #Factor of 10^-8 converts line width (lambda_X) from Angstrom to cm
-        if self.turn_off_selfshield:
-            gamma_X = 0
+        multiple = isinstance(line, list)
+        if multiple:
+            (lambda_X, gamma_X, fosc_X) = np.array([(ll.lambda_X*1e-8, ll.gamma_X, ll.fosc_X) for ll in line]).T
         else:
-            gamma_X = line.gamma_X
+            (lambda_X, gamma_X, fosc_X) = (line.lambda_X*1e-8, line.gamma_X, line.fosc_X)
+        if self.turn_off_selfshield:
+            gamma_X = 0*gamma_X
         #The interpolation works in double precision throughout and takes its
         #particle data that way. A double precision snapshot, which is what a
         #modern simulation writes, is already double here and this is free;
@@ -866,15 +878,15 @@ class Spectra:
         if amumass > 4.5:
             tautail /= 1e6
         mode = 2 if weighted else get_tau*1
-        args = (mode, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
+        args = (mode, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, lambda_X, gamma_X, fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
         #With the voronoi kernel every rank has every cell near a sightline (see _read_voronoi_data), so the ranks
         #share out the sightlines instead. Each does its own and leaves the rest zero for _sum_over_ranks to fill in.
         if self.kernel_int != 2 or self._mpi_size() == 1:
             return _Particle_Interpolate(*args, self.axis, self.cofm)
-        result = np.zeros((np.shape(self.cofm)[0], self.nbins) + ((5,) if weighted else ()))
+        result = np.zeros(((len(line),) if multiple else ()) + (np.shape(self.cofm)[0], self.nbins) + ((5,) if weighted else ()))
         lines = np.arange(self.comm.Get_rank(), np.shape(self.cofm)[0], self._mpi_size())
         if np.size(lines) > 0:
-            result[lines] = _Particle_Interpolate(*args, np.ascontiguousarray(self.axis[lines]), np.ascontiguousarray(self.cofm[lines]))
+            result[(slice(None), lines) if multiple else lines] = _Particle_Interpolate(*args, np.ascontiguousarray(self.axis[lines]), np.ascontiguousarray(self.cofm[lines]))
         return result
 
     def get_mass_frac(self, elem, fn, npart):
@@ -1004,6 +1016,9 @@ class Spectra:
         where V is the Voigt profile, b(x)^2 = 2k_B T /m_x c^2 is the velocity dispersion.
         and v_pec is the peculiar velocity.
         sigma_X is the cross-section for this transition.
+
+        If ll is a tuple, compute the optical depth for each of these lines.
+        The result then has an extra leading axis, for the line.
         """
         #Get array sizes
         nsegments = self._get_n_interp_segments()
@@ -1079,8 +1094,13 @@ class Spectra:
 
     def get_tau(self, elem, ion, line, number=-1, force_recompute=False):
         """Get the optical depth in each pixel along the sightline for a given line.
+        line may also be a sequence of lines of this species, for example (1215, 1025). The result is then a tuple with the
+        optical depth for each line, in the same order. Those which are not already stored are computed together, reading
+        the particles and evaluating the kernel only once, so this is faster than asking for each line in turn.
         If this was loaded from the savefile, the flux statistics with tau_thresh or mean_flux_desired
         may change the array returned: copy it if you want to keep it. See _take_tau."""
+        if np.ndim(line) > 0:
+            return self._get_tau_lines(elem, ion, tuple(np.asarray(line).tolist()), number, force_recompute)
         try:
             if force_recompute:
                 raise KeyError
@@ -1092,6 +1112,18 @@ class Spectra:
         if number >= 0:
             tau = tau[number, :]
         return tau
+
+    def _get_tau_lines(self, elem, ion, lines, number, force_recompute):
+        """Get a tuple with the optical depth for each of a tuple of lines. See get_tau."""
+        #Each line once, even if it was asked for twice
+        missing = tuple(ll for ll in dict.fromkeys(lines) if force_recompute or (elem, ion, ll) not in self.tau)
+        #With only one missing there is nothing to share.
+        if len(missing) == 1:
+            self.get_tau(elem, ion, missing[0], force_recompute=force_recompute)
+        elif len(missing) > 1:
+            for (ll, tau) in zip(missing, self.compute_spectra(elem, ion, missing, True)):
+                self.tau[(elem, ion, ll)] = tau
+        return tuple(self.get_tau(elem, ion, ll, number) for ll in lines)
 
     def _take_tau(self, elem, ion, line):
         """Get an array of optical depths which the caller owns and can change, like a move in C++.

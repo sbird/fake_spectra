@@ -784,6 +784,68 @@ def test_colden_velocity_temp_stored(stored):
     for (res, exp) in zip(result, expected):
         np.testing.assert_allclose(res, exp, rtol=1e-5)
 
+#The Voigt function uses a different method above VOIGT_AMAX. For HI the first temperature is hot enough that no line reaches this,
+#the second only Lyman alpha, and the third every line here.
+@pytest.mark.parametrize("temp", [1e4, 1.5e3, 1.])
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+@pytest.mark.parametrize("species,lines", [(("H", 1), (1025, 1215, 972)), (("H", -1), (1215, 1025)), (("C", 4), (1548, 1550))])
+def test_tau_lines(species, lines, kernel, temp):
+    """Check that finding several lines together is the same as finding them separately."""
+    for splits in ([0, 10], [0, 3, 3, 7, 10]):
+        def make():
+            spec = fake_spectra_object(splits, kernel)
+            spec.tau = {}
+            spec.nbins = 200
+            spec.dvbin = spec.box/spec.nbins
+            spec.snapshot_set.data["Temperature"][:] = temp
+            #Strong enough to have damping wings
+            spec.snapshot_set.data["Density"] *= 1e15
+            return spec
+        separate = make()
+        expected = [separate.get_tau(*species, line) for line in lines]
+        spec = make()
+        result = spec.get_tau(*species, lines)
+        assert isinstance(result, tuple) and len(result) == len(lines)
+        for (line, res, exp) in zip(lines, result, expected):
+            assert np.max(exp) > 0
+            assert (res.shape, res.dtype) == (exp.shape, exp.dtype)
+            np.testing.assert_allclose(res, exp, rtol=1e-10)
+            np.testing.assert_array_equal(spec.get_tau(*species, line), res)
+
+def test_tau_lines_stored():
+    """Check that only lines we do not have are computed, and all of them only once."""
+    spec = fake_spectra_object([0, 3, 7, 10], 0)
+    spec.tau = {}
+    interps = []
+    interp = spec._do_interpolation_work
+    def count_interp(*args, **kwargs):
+        interps.append(args[6])
+        return interp(*args, **kwargs)
+    spec._do_interpolation_work = count_interp
+    lya = spec.get_tau("H", 1, 1215)
+    interps.clear()
+    #Once for each segment. Any sequence will do, and lines may be repeated.
+    result = spec.get_tau("H", 1, [1025, 1215, 972, 1025])
+    assert [len(line) for line in interps] == [2, 2, 2]
+    assert result[1] is lya
+    np.testing.assert_array_equal(result[0], result[3])
+    interps.clear()
+    #Everything is stored
+    for (res, exp) in zip(spec.get_tau("H", 1, np.array([1215, 972]), number=0), (result[1], result[2])):
+        np.testing.assert_array_equal(res, exp[0])
+    #A sequence of one line is still a tuple
+    assert len(spec.get_tau("H", 1, (1215,))) == 1
+    assert spec.get_tau("H", 1, ()) == ()
+    assert len(interps) == 0
+    again = spec.get_tau("H", 1, (1215, 1025), force_recompute=True)
+    assert len(interps) == 3
+    assert again[0] is not lya
+    np.testing.assert_allclose(again[0], lya)
+    #Not a line of this species
+    for ion in (1, -1):
+        with pytest.raises(KeyError):
+            spec.get_tau("H", ion, (1215, 1548))
+
 def test_voronoi_tau_box_edge():
     """Check that a cell which starts exactly at the edge of the box absorbs like any other.
     With uniform gas on a regular grid every pixel should have the same optical depth, wherever the grid starts."""

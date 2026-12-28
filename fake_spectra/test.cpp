@@ -626,6 +626,36 @@ BOOST_AUTO_TEST_CASE(check_add_tau)
 }
 
 //Check that if we compute column density and optical depth with the same input, we get a consistent answer.
+/*Several lines found together should be the same as each on its own.*/
+BOOST_AUTO_TEST_CASE(check_add_tau_lines)
+{
+    const int nbins = 1000, nlines = 3;
+    const double velfac = 0.1, boxsize = 10000;
+    //Lyman alpha, Lyman beta and a line much too weak to have a wing
+    const double lambda[nlines] = {1215.67e-8, 1025.72e-8, 1025.72e-8};
+    const double gamma[nlines] = {6.265e8, 1.897e8, 1.897e8};
+    const double fosc[nlines] = {0.4164, 0.0791, 1e-6};
+    //At the lower temperatures some or all of the lines have a Voigt parameter above VOIGT_AMAX
+    const double temps[3] = {1e4, 1.5e3, 1};
+    const int kernels[4] = {TOP_HAT_KERNEL, SPH_CUBIC_SPLINE, VORONOI_MESH, SPH_QUINTIC_SPLINE};
+    for(int kk = 0; kk < 4; ++kk) for(int tt = 0; tt < 3; ++tt)
+    {
+        const double dr2 = kernels[kk] == VORONOI_MESH ? 40 : 100;
+        std::vector<double> together(nlines*nbins, 0.);
+        LineAbsorption all(nlines, lambda, gamma, fosc, 1., velfac, boxsize, kernels[kk], 1e-7);
+        all.add_tau_particle(&together[0], nbins, nlines, nbins, dr2, 1e12, 42., 13., temps[tt], 60.);
+        for(int l = 0; l < nlines; ++l)
+        {
+            std::vector<double> single(nbins, 0.);
+            LineAbsorption one(lambda[l], gamma[l], fosc[l], 1., velfac, boxsize, kernels[kk], 1e-7);
+            one.add_tau_particle(&single[0], nbins, dr2, 1e12, 42., 13., temps[tt], 60.);
+            BOOST_CHECK(*std::max_element(single.begin(), single.end()) > 0);
+            for(int j = 0; j < nbins; ++j)
+                BOOST_CHECK_SMALL(together[l*nbins+j] - single[j], 1e-10*single[j] + 1e-300);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(check_tau_colden_consistency)
 {
     //Give it the properties of Lyman alpha, a 10 Mpc box size, and a velfac from z=3.

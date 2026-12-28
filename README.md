@@ -98,6 +98,11 @@ If you want all three, get_colden_velocity_temp(elem, ion) returns a tuple of th
 
 Optical depths can be generated for arbitrary lines with the method get_tau(elem, ion, line)
 Line data is loaded from a copy of atom.dat taken from VPFIT.
+If you want several lines of the same species, ask for them together: this is faster, because the particles
+are only read and interpolated once. The result is a tuple with the optical depth for each line:
+```
+(lya, lyb) = rr.get_tau("H", 1, (1215, 1025))
+```
 
 Thus, to generate randomly positioned Lyman-series spectra and associated HI column densities,
 one would use this script:

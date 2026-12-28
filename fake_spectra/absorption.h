@@ -1,6 +1,8 @@
 #ifndef ABSORPTION_H
 #define ABSORPTION_H
 
+#include <vector>
+
 #define  PROTONMASS  1.67262178e-24 /* 1 a.m.u */
 
 /*Type for the kernel function pointer*/
@@ -23,6 +25,8 @@ class LineAbsorption
          * fosc: oscillation fraction
          * */
         LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail);
+        /* As above, but for nlines lines of the same species: lambda, gamma and fosc are arrays of this length.*/
+        LineAbsorption(const int nlines, const double lambda[], const double gamma[], const double fosc[], const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail);
 
         /* Add the absorption from a particle to the spectrum in the array
          * tau, or the density from the particle to the array colden,
@@ -50,18 +54,21 @@ class LineAbsorption
          * dens has nfields entries, and colden has nbins * nfields: field k of bin j is colden[j*nfields+k].*/
         void add_colden_particle(double * colden, const int nbins, const double dr2, const double dens[], const int nfields, const double ppos, const double smooth);
         void add_tau_particle(double * tau, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth);
+        /* As above, but for every line passed to the constructor, evaluating the kernel only once.
+         * The spectrum for line l starts at tau[l*stride]. The version above is for the first line only.*/
+        void add_tau_particle(double * tau, const long long stride, const int nlines, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth);
 
     private:
         /* Threshold of tau below which we stop computing profiles.
          * Note that because this is for each particle, it should be fairly small.*/
         const double tautail;
-        /* Absorption cross-sections cm^2 */
-        const double sigma_a;
+        /* Absorption cross-sections cm^2, for each line */
+        std::vector<double> sigma_a;
         /* Constant factor to turn sqrt(temperature) in K into velocity in km/s*/
         const double bfac;
         /* Factor to turn b into a dimensionless Voigt profile broadening factor,
-         * giving the balance between doppler and thermal broadening in km/s. */
-        const double voigt_fac;
+         * giving the balance between doppler and thermal broadening in km/s, for each line. */
+        std::vector<double> voigt_fac;
         const double velfac, vbox;
         const kern_frac_func kern_frac;
         const int kernel;

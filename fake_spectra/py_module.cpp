@@ -45,11 +45,45 @@ class ContiguousArray
     PyArrayObject * contig;
 };
 
+/* Holds a property of each atomic line, converted to a contiguous array of doubles
+ * from either a number, for a single line, or a one-dimensional array.*/
+class LineArray
+{
+  public:
+    explicit LineArray(PyObject * obj): contig((PyArrayObject *) PyArray_ContiguousFromAny(obj, NPY_DOUBLE, 0, 1)) {}
+    ~LineArray()
+    {
+        Py_XDECREF(contig);
+    }
+    LineArray(const LineArray&) = delete;
+    LineArray& operator=(const LineArray&) = delete;
+    //False if the conversion failed, in which case a python exception is set.
+    bool valid() const
+    {
+        return contig != NULL;
+    }
+    bool is_array() const
+    {
+        return PyArray_NDIM(contig) > 0;
+    }
+    int size() const
+    {
+        return PyArray_SIZE(contig);
+    }
+    const double * data() const
+    {
+        return (const double *) PyArray_DATA(contig);
+    }
+  private:
+    PyArrayObject * contig;
+};
+
 
 /*****************************************************************************/
 /*Interface for SPH interpolation. What is computed depends on the first argument, compute_tau:
  * 0 - column density, with shape (NumLos, nbins). vel and temp are not used.
- * 1 - optical depth, with shape (NumLos, nbins).
+ * 1 - optical depth, with shape (NumLos, nbins). lambda, gamma and fosc may instead be arrays, for several
+ *     lines of the same species. Then the shape is (nlines, NumLos, nbins).
  * 2 - column density multiplied by (1, vx, vy, vz, temp), with shape (NumLos, nbins, 5).*/
 extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
 {
@@ -57,14 +91,16 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
     int nbins, NumLos, compute_tau, kernel;
     long long Npart;
     //atime is not used, but kept so that the arguments do not change.
-    double box100, velfac, lambda, gamma, fosc, amumass, atime, tautail;
+    double box100, velfac, amumass, atime, tautail;
     npy_intp size[3];
     //Input variables in np format
     PyArrayObject *pos, *vel, *dens, *temp, *h;
     PyArrayObject *cofm, *axis;
+    //Line data: either numbers or arrays
+    PyObject *lambda, *gamma, *fosc;
 
     //Get our input
-    if(!PyArg_ParseTuple(args, "iiiddddddddO!O!O!O!O!O!O!", &compute_tau, &nbins, &kernel, &box100,  &velfac, &atime, &lambda, &gamma, &fosc, &amumass, &tautail, &PyArray_Type, &pos, &PyArray_Type, &vel, &PyArray_Type, &dens, &PyArray_Type, &temp, &PyArray_Type, &h, &PyArray_Type, &axis, &PyArray_Type, &cofm) )
+    if(!PyArg_ParseTuple(args, "iiidddOOOddO!O!O!O!O!O!O!", &compute_tau, &nbins, &kernel, &box100,  &velfac, &atime, &lambda, &gamma, &fosc, &amumass, &tautail, &PyArray_Type, &pos, &PyArray_Type, &vel, &PyArray_Type, &dens, &PyArray_Type, &temp, &PyArray_Type, &h, &PyArray_Type, &axis, &PyArray_Type, &cofm) )
     {
       PyErr_SetString(PyExc_AttributeError, "Incorrect arguments: use compute_tau, nbins, boxsize, velfac, atime, lambda, gamma, fosc, species mass (amu), min. tau,  pos, vel, dens, temp, h, axis, cofm\n");
       return NULL;
@@ -169,7 +205,17 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
             return NULL;
         }
     }
-    ParticleInterp pint(nbins, lambda, gamma, fosc, amumass, box100, velfac, Cofm, Axis ,NumLos, kernel, tautail);
+    LineArray lambda_c(lambda), gamma_c(gamma), fosc_c(fosc);
+    if( !lambda_c.valid() || !gamma_c.valid() || !fosc_c.valid() ){
+        //The exception was set by numpy
+        return NULL;
+    }
+    const int nlines = lambda_c.size();
+    if(nlines < 1 || gamma_c.size() != nlines || fosc_c.size() != nlines){
+        PyErr_SetString(PyExc_ValueError, "lambda, gamma and fosc must have the same length, and at least one line\n");
+        return NULL;
+    }
+    ParticleInterp pint(nbins, nlines, lambda_c.data(), gamma_c.data(), fosc_c.data(), amumass, box100, velfac, Cofm, Axis ,NumLos, kernel, tautail);
 
     PyObject * for_return;
     /* Allocate array space. This is (I hope) contiguous.
@@ -184,7 +230,14 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
         double * Vel =(double *) vel_c.data();
         double * Temp =(double *) temp_c.data();
 
-        PyArrayObject * tau_out = (PyArrayObject *) PyArray_SimpleNew(compute_tau == 2 ? 3 : 2, size, NPY_DOUBLE);
+        npy_intp tau_size[3] = {nlines, NumLos, nbins};
+        PyArrayObject * tau_out;
+        if(compute_tau == 2)
+            tau_out = (PyArrayObject *) PyArray_SimpleNew(3, size, NPY_DOUBLE);
+        else if(lambda_c.is_array())
+            tau_out = (PyArrayObject *) PyArray_SimpleNew(3, tau_size, NPY_DOUBLE);
+        else
+            tau_out = (PyArrayObject *) PyArray_SimpleNew(2, size, NPY_DOUBLE);
         if ( !tau_out ){
           PyErr_SetString(PyExc_MemoryError, "Could not allocate memory for tau\n");
           return NULL;
@@ -311,6 +364,8 @@ static PyMethodDef spectrae[] = {
   {"_Particle_Interpolate", Py_Particle_Interpolation, METH_VARARGS,
    "Find absorption (compute_tau = 1), column density (0), or column density multiplied by "
    "(1, vx, vy, vz, temp) (2) by interpolating particles. "
+   "For absorption, lambda, gamma and fosc may be arrays, for several lines of the same species: "
+   "the result then has shape (nlines, nlos, nbins). "
    "    Arguments: compute_tau nbins, boxsize, velfac, atime, lambda, gamma, fosc, species mass (amu), pos, vel, dens, temp, h, axis, cofm"
    "    "},
   {"_Near_Cells", Py_Near_Cells, METH_VARARGS,

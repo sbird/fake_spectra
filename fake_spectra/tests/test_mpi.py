@@ -111,6 +111,19 @@ def test_colden_velocity_temp_mpi(base, size, kernel):
             assert np.max(np.abs(exp)) > 0
             np.testing.assert_allclose(res, exp, rtol=1e-4, atol=1e-5*np.max(np.abs(exp)))
 
+@pytest.mark.parametrize("kernel", ["cubic", "voronoi"])
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_tau_lines_mpi(base, size, kernel):
+    """Finding several lines together should be the same as separately, for any number of ranks."""
+    lines = (1215, 1025, 972)
+    single = make_spectra(base, kernel=kernel)
+    expected = [single.get_tau("H", 1, line) for line in lines]
+    for results in run_ranks(lambda mpi: make_spectra(base, MPI=mpi, kernel=kernel).get_tau("H", 1, lines), size):
+        assert len(results) == len(lines)
+        for (res, exp) in zip(results, expected):
+            assert np.max(np.abs(exp)) > 0
+            np.testing.assert_allclose(res, exp, rtol=1e-4, atol=1e-5*np.max(np.abs(exp)))
+
 #There are two files, so the larger sizes have ranks with nothing to read.
 @pytest.mark.parametrize("size", [1, 2, 3, 5])
 def test_voronoi_mpi(tmp_path, size):

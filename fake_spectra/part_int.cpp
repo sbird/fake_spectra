@@ -23,9 +23,11 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
         nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
     else
         nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
-    const long long nlines = nearby_array.nlines();
+    //Distance between the spectra of different atomic lines
+    const long long stride = (long long) nlos*nbins;
+    const long long nsight = nearby_array.nlines();
     #pragma omp parallel for
-    for(long long i = 0; i < nlines; ++i)
+    for(long long i = 0; i < nsight; ++i)
     {
         std::vector<double> arr2;
         if(kernel == VORONOI_MESH) arr2 = sort_los_table.assign_cells(i, nearby_array, Pos);
@@ -43,9 +45,9 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
           const double ppos = Pos[3*ipart+axis-1];
           const double pvel = Vel[3*ipart+axis-1];
           if(kernel == VORONOI_MESH)
-              add_tau_particle(tau_loc, nbins, arr2[2*ind], Dens[ipart], ppos, pvel, temp[ipart], arr2[2*ind+1]);
+              add_tau_particle(tau_loc, stride, nlines, nbins, arr2[2*ind], Dens[ipart], ppos, pvel, temp[ipart], arr2[2*ind+1]);
           else
-              add_tau_particle(tau_loc, nbins, dr2, Dens[ipart], ppos, pvel, temp[ipart], h[ipart]);
+              add_tau_particle(tau_loc, stride, nlines, nbins, dr2, Dens[ipart], ppos, pvel, temp[ipart], h[ipart]);
         }  /*Loop over list of particles near LOS*/
     } /* Loop over LOS*/
     return;
@@ -69,9 +71,9 @@ void ParticleInterp::interpolate_colden(double colden[], const bool weighted, co
         nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
     else
         nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
-    const long long nlines = nearby_array.nlines();
+    const long long nsight = nearby_array.nlines();
     #pragma omp parallel for
-    for(long long i = 0; i < nlines; ++i)
+    for(long long i = 0; i < nsight; ++i)
     {
         std::vector<double> arr2;
         if(kernel == VORONOI_MESH) arr2 = sort_los_table.assign_cells(i, nearby_array, Pos);
