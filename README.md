@@ -134,10 +134,11 @@ mpirun -n 10 python3 script_above.py
 
 For HDF5 snapshots each file is read by a single rank, so there is no benefit to using more ranks than there are files.
 
-The MPI feature does NOT work with the Voronoi kernel (`kernel="voronoi"`), because each rank would need
-the whole snapshot in memory. It raises an error if there is more than one rank. The default kernel for Arepo is `kernel="tophat"`,
-which does work with MPI, but smooths the gas over a few neighbouring cells.
-See the documentation of `Spectra` for more about kernels.
+The default kernel for Arepo is the Voronoi kernel (`kernel="voronoi"`), which reconstructs the part of the
+Voronoi mesh along each sightline. It works with MPI: each rank finds its own cells near the sightlines,
+these are gathered on every rank, and the ranks share out the sightlines. Every rank then holds every cell
+near any sightline, so if this takes too much memory, use `kernel="tophat"`, which smooths the gas over a few
+neighbouring cells instead. See the documentation of `Spectra` for more about kernels.
 
 Generated spectra will be saved into HDF5 files, for ease of later analysis.
 Each spectral generation routine saves spectra to a differently named file.

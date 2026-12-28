@@ -2,6 +2,8 @@
 #include "numpy/arrayobject.h"
 #include "part_int.h"
 #include <stdexcept>
+#include <algorithm>
+#include <vector>
 
 /*Wraps the flux_extractor into a python module called spectra_priv. Don't call this directly, call the python wrapper.*/
 
@@ -221,10 +223,86 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
     return for_return;
 }
 
+/*Find the particles which are near any of the sightlines, for splitting the work over MPI ranks.
+ * With voronoi = 0 these are the particles within a smoothing length of a line, from IndexTable::get_near_particles.
+ * With voronoi = 1 they are the particles whose Voronoi cells may own part of a line, from IndexTable::get_near_cells:
+ * this raises ValueError if a line has nothing within a smoothing length.
+ * Returns a sorted array of the indices of these particles, each once.*/
+extern "C" PyObject * Py_Near_Cells(PyObject *self, PyObject *args)
+{
+    int voronoi;
+    double box;
+    PyArrayObject *pos, *h, *cofm, *axis;
+    if(!PyArg_ParseTuple(args, "diO!O!O!O!", &box, &voronoi, &PyArray_Type, &pos, &PyArray_Type, &h, &PyArray_Type, &axis, &PyArray_Type, &cofm))
+    {
+      PyErr_SetString(PyExc_AttributeError, "Incorrect arguments: use boxsize, voronoi, pos, h, axis, cofm\n");
+      return NULL;
+    }
+    if(check_type(pos, NPY_DOUBLE) || check_type(h, NPY_DOUBLE) || check_type(cofm, NPY_DOUBLE)){
+       PyErr_SetString(PyExc_TypeError, "pos, h and cofm must have 64-bit float type\n");
+       return NULL;
+    }
+    if(check_type(axis, NPY_INT32)){
+      PyErr_SetString(PyExc_TypeError, "Axis must be a 32-bit integer\n");
+      return NULL;
+    }
+    if(PyArray_NDIM(pos) != 2 || PyArray_DIM(pos,1) != 3 || PyArray_NDIM(cofm) != 2 || PyArray_DIM(cofm,1) != 3)
+    {
+      PyErr_SetString(PyExc_ValueError, "pos and cofm must have dimensions (n,3)\n");
+      return NULL;
+    }
+    if(PyArray_NDIM(h) != 1 || PyArray_NDIM(axis) != 1 || PyArray_DIM(h,0) != PyArray_DIM(pos,0) || PyArray_DIM(axis,0) != PyArray_DIM(cofm,0))
+    {
+      PyErr_SetString(PyExc_ValueError, "h must be as long as pos, and axis as long as cofm\n");
+      return NULL;
+    }
+    const int NumLos = PyArray_DIM(cofm,0);
+    const long long Npart = PyArray_DIM(pos,0);
+    ContiguousArray pos_c(pos), h_c(h), cofm_c(cofm), axis_c(axis);
+    if( !pos_c.valid() || !h_c.valid() || !cofm_c.valid() || !axis_c.valid() ){
+        PyErr_SetString(PyExc_MemoryError, "Getting contiguous copies of input arrays failed\n");
+        return NULL;
+    }
+    const int32_t * Axis =(int32_t *) axis_c.data();
+    for(int i = 0; i < NumLos; i++){
+        if(Axis[i] < 1 || Axis[i] > 3){
+            PyErr_SetString(PyExc_ValueError, "axis must be 1, 2 or 3\n");
+            return NULL;
+        }
+    }
+    std::vector<long long> found;
+    try {
+        IndexTable table((double *) cofm_c.data(), Axis, NumLos, box);
+        const double * Pos = (double *) pos_c.data();
+        const double * Hh = (double *) h_c.data();
+        NearParticles nearby = voronoi ? table.get_near_cells(Pos, Hh, Npart) : table.get_near_particles(Pos, Hh, Npart);
+        found.swap(nearby.part);
+    }
+    catch(const std::invalid_argument& err) {
+        PyErr_SetString(PyExc_ValueError, err.what());
+        return NULL;
+    }
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    npy_intp size = found.size();
+    PyArrayObject * out = (PyArrayObject *) PyArray_SimpleNew(1, &size, NPY_INT64);
+    if ( !out ){
+      PyErr_SetString(PyExc_MemoryError, "Could not allocate memory for the particle indices\n");
+      return NULL;
+    }
+    std::copy(found.begin(), found.end(), (int64_t *) PyArray_DATA(out));
+    return (PyObject *) out;
+}
+
 static PyMethodDef spectrae[] = {
   {"_Particle_Interpolate", Py_Particle_Interpolation, METH_VARARGS,
    "Find absorption or column density by interpolating particles. "
    "    Arguments: compute_tau nbins, boxsize, velfac, atime, lambda, gamma, fosc, species mass (amu), pos, vel, dens, temp, h, axis, cofm"
+   "    "},
+  {"_Near_Cells", Py_Near_Cells, METH_VARARGS,
+   "Find the sorted indices of the particles near any sightline: within a smoothing length, "
+   "or with voronoi set those whose Voronoi cells may own part of a line. "
+   "    Arguments: boxsize, voronoi, pos, h, axis, cofm"
    "    "},
   {NULL, NULL, 0, NULL},
 };

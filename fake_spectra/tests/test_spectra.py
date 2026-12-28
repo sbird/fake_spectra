@@ -771,6 +771,21 @@ class FakeMPI:
         if self.barrier.wait() == 0:
             self.arrays.clear()
         self.barrier.wait()
+    def allgather(self, obj, rank):
+        """A list of obj from every thread, in order of rank"""
+        self.arrays.append((rank, obj))
+        self.barrier.wait()
+        result = [oo for (_, oo) in sorted(self.arrays, key=lambda ro: ro[0])]
+        if self.barrier.wait() == 0:
+            self.arrays.clear()
+        self.barrier.wait()
+        return result
+    def Allgatherv(self, send, recv, rank):
+        """Join the arrays from every thread into recv, in order of rank"""
+        (array, counts) = recv
+        joined = np.concatenate([np.ravel(aa) for aa in self.allgather(np.array(send), rank)])
+        assert np.size(joined) == sum(counts)
+        array.reshape(-1)[...] = joined
 
 def test_weighted_quantities_mpi():
     """Check that when each rank has some of the particles, every rank gets the same
