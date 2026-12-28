@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from fake_spectra import abstractsnapshot as absn
-from test_kernel import make_particles, write_hdf5, make_spectra, cubic
-from test_spectra import FakeMPI
+from test_kernel import make_particles, write_hdf5, make_spectra, cubic, BOX, NSIDE
+from test_spectra import FakeMPI, fake_spectra_object
 
 class FakeComm:
     """One rank of a communicator"""
@@ -27,6 +27,12 @@ class FakeComm:
     def Allreduce(self, *args, **kwargs):
         """Sum over ranks"""
         self.shared.Allreduce(*args, **kwargs)
+    def allgather(self, obj):
+        """List of obj from every rank"""
+        return self.shared.allgather(obj, self.rank)
+    def Allgatherv(self, send, recv):
+        """Join arrays from every rank"""
+        self.shared.Allgatherv(send, recv, self.rank)
 
 def run_ranks(func, size):
     """Call func(MPI) on each rank, and return a list of the results."""
@@ -85,3 +91,58 @@ def test_spectra_mpi(base, size):
         for (res, exp) in zip(results, expected):
             assert np.max(np.abs(exp)) > 0
             np.testing.assert_allclose(res, exp, rtol=1e-4, atol=1e-5*np.max(np.abs(exp)))
+
+def all_quantities(spec, metals=False):
+    """Everything which is interpolated from the particles"""
+    result = [spec.compute_spectra("H", 1, 1215, False), spec.compute_spectra("H", 1, 1215, True), spec.get_velocity("H", 1),
+              spec.get_temp("H", 1), spec.get_dens_weighted_density("H", 1)]
+    if metals:
+        result.append(spec.compute_spectra("C", 4, 1548, False))
+    return result
+
+#There are two files, so the larger sizes have ranks with nothing to read.
+@pytest.mark.parametrize("size", [1, 2, 3, 5])
+def test_voronoi_mpi(tmp_path, size):
+    """The voronoi kernel should give the same spectra for any number of ranks, as without MPI.
+    Most cells have smoothing lengths much smaller than their Voronoi cells, so their cells own parts
+    of sightlines they are not within a smoothing length of, often next to cells on another rank.
+    The mesh does not depend on the smoothing lengths, so this should be the same as with the usual ones."""
+    data = make_particles(cubic, 33)
+    for name in ("usual", "tiny"):
+        (tmp_path / name).mkdir()
+    write_hdf5(tmp_path / "usual", data)
+    tiny = np.full(len(data["Density"]), 1.)
+    tiny[::40] = 3*BOX/NSIDE
+    data["SmoothingLength"] = tiny
+    write_hdf5(tmp_path / "tiny", data)
+    expected = all_quantities(make_spectra(tmp_path / "usual", kernel="voronoi"))
+    for results in run_ranks(lambda mpi: all_quantities(make_spectra(tmp_path / "tiny", MPI=mpi, kernel="voronoi")), size):
+        for (res, exp) in zip(results, expected):
+            assert np.max(np.abs(exp)) > 0
+            np.testing.assert_allclose(res, exp, rtol=1e-4, atol=1e-5*np.max(np.abs(exp)))
+
+@pytest.mark.parametrize("size", [2, 3])
+def test_voronoi_mpi_empty_sightline(tmp_path, size):
+    """A sightline with nothing within a smoothing length should be an error on every rank, not a hang."""
+    data = make_particles(cubic, 33)
+    data["SmoothingLength"] = np.full(len(data["Density"]), 1.)
+    write_hdf5(tmp_path, data)
+    def run(mpi):
+        with pytest.raises(ValueError, match="sightlines have no gas cells"):
+            make_spectra(tmp_path, MPI=mpi, kernel="voronoi").compute_spectra("H", 1, 1215, False)
+    run_ranks(run, size)
+
+def test_voronoi_mpi_segments():
+    """Each pixel of the fake snapshot is one cell, so with the voronoi kernel the weighted quantities
+    should be exactly those of the cell, however the cells are split between ranks."""
+    #The last rank has no particles
+    bounds = [[0, 3], [3, 3, 7], [7, 10], [10, 10]]
+    expected = all_quantities(fake_spectra_object([0, 10], 2), metals=True)
+    def run(mpi):
+        spec = fake_spectra_object([0, 10], 2)
+        spec.snapshot_set.splits = bounds[mpi.Get_rank()]
+        (spec.MPI, spec.comm, spec.rank) = (mpi, mpi, mpi.Get_rank())
+        return all_quantities(spec, metals=True)
+    for results in run_ranks(run, len(bounds)):
+        for (res, exp) in zip(results, expected):
+            np.testing.assert_allclose(res, exp, rtol=1e-5, atol=1e-6*np.max(np.abs(exp)))

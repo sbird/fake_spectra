@@ -34,7 +34,7 @@ from . import unitsystem
 from . import voigtfit
 from . import spec_utils
 from . import fluxstatistics as fstat
-from ._spectra_priv import _Particle_Interpolate
+from ._spectra_priv import _Particle_Interpolate, _Near_Cells
 
 from .cloudy_tables import convert_cloudy
 def _get_cloudy_table(red, cdir=None):
@@ -94,7 +94,8 @@ class Spectra:
                      set "quintic" for a Gadget-3 compiled with QUINTIC_KERNEL.
                      Note "tophat" smooths the gas over about four neighbouring cells, which suppresses small-scale
                      structure in the spectra, even after rescaling to the mean flux. "voronoi" does not, but it
-                     loads all snapshot segments at once, so needs more memory, and raises an error with more than one MPI rank.
+                     reads the positions twice and gathers every cell near a sightline in one place, which takes more memory.
+                     It works with MPI: the ranks share out the sightlines.
             use_external_Hz - user provided value for H(z) [km/s/Mpc] to be used
                      when converting comoving to velocity units.
                      If not proviced, will assume flat LCDM and compute it.
@@ -588,42 +589,112 @@ class Spectra:
     def _get_n_interp_segments(self):
         """Get the number of segments to interpolate separately and add together.
         The voronoi kernel needs every cell near a sightline at once to build the mesh, so there is only one:
-        see _read_interp_data. With MPI each rank has only some of the cells, so it cannot be used."""
+        see _read_interp_data."""
         if self.kernel_int == 2:
-            if self.MPI is not None and self.size > 1:
-                raise ValueError("The voronoi kernel does not work with more than one MPI rank, as each needs every cell to build the mesh. "
-                                 "Use kernel='tophat', or run without MPI.")
             return 1
         return self.snapshot_set.get_n_segments(part_type=0)
 
+    def _mpi_size(self):
+        """Number of MPI ranks sharing the work"""
+        if self.MPI is None:
+            return 1
+        return self.comm.Get_size()
+
+    def _allgather(self, array):
+        """Join an array from every rank along the first axis, in order of rank. Every rank needs the whole result.
+        The arrays must all have the same trailing shape: they are sent as doubles. Collective."""
+        array = np.ascontiguousarray(array, dtype=np.float64)
+        if self._mpi_size() == 1:
+            return array
+        counts = self.comm.allgather(array.size)
+        rowsize = max(1, int(np.prod(array.shape[1:])))
+        result = np.empty((sum(counts)//rowsize,) + array.shape[1:], dtype=np.float64)
+        self.comm.Allgatherv(array, [result, counts])
+        return result
+
+    def _near_cells(self, pos, hh, voronoi):
+        """Sorted indices of the particles near any sightline: within a smoothing length, or,
+        with voronoi, those whose Voronoi cells may own part of a sightline."""
+        return _Near_Cells(self.box, int(voronoi), np.asarray(pos, dtype=np.float64), np.asarray(hh, dtype=np.float64), self.axis, self.cofm)
+
     def _read_interp_data(self, fn, elem, ion, get_tau, get_species_den=False):
         """Read the particle data for one of the segments counted by _get_n_interp_segments.
-        This is a single snapshot segment, except for the voronoi kernel, where it is the whole snapshot.
+        This is a single snapshot segment, except for the voronoi kernel, where it is every cell, on every rank,
+        whose Voronoi cell may own part of a sightline: see _read_voronoi_data.
         Arguments and return values are the same as _read_particle_data."""
         if self.kernel_int != 2:
             return self._read_particle_data(fn, elem, ion, get_tau, get_species_den=get_species_den)
-        #Accumulate the segments and join them once at the end: appending to an array
-        #inside the loop recopies everything read so far for each new segment.
-        segments = []
-        for nseg in range(max(1, self.snapshot_set.get_n_segments(part_type=0))):
-            data = self._read_particle_data(nseg, elem, ion, get_tau, get_species_den=get_species_den)
-            #Segments with no particles near a sightline are simply not collected.
-            if data[5] is not False:
-                segments.append(data)
-        if len(segments) == 0:
-            #All segments were empty, so this is the empty sentinel.
-            return data
-        merged = [np.concatenate(arrays) if ii != 5 else arrays[0] for (ii, arrays) in enumerate(zip(*segments))]
-        #Velocity and temperature are dummies unless we asked for them:
-        #in that case keep the dummy from the first segment we kept.
-        if not get_tau:
-            merged[1] = segments[0][1]
-        if not self._need_temp(elem, ion, get_tau):
-            merged[3] = segments[0][3]
-        return tuple(merged)
+        return self._read_voronoi_data(elem, ion, get_tau, get_species_den)
+
+    def _read_voronoi_data(self, elem, ion, get_tau, get_species_den):
+        """Find every cell in the snapshot whose Voronoi cell may own part of a sightline, and gather them on every rank.
+        This is what IndexTable::get_near_cells would find from the whole snapshot, without holding it all at once.
+
+        That works in two steps. The cells within a smoothing length of a sightline are found by testing each
+        cell on its own, so each rank can find its own. Together these divide each line between them, and
+        any other cell which owns part of it must be closer than one of them at an edge of this division.
+        So once every rank has all of them, it can find which of its own cells are closer, and the
+        result is the same as from every cell at once. Collective: every rank must call it."""
+        nsegments = self.snapshot_set.get_n_segments(part_type=0)
+        #First the cells within a smoothing length, from every rank.
+        near = []
+        (near_pos, near_hh) = ([np.empty((0, 3))], [np.empty(0)])
+        npart = 0
+        for fn in range(nsegments):
+            pos = self.snapshot_set.get_data(0, "Position", segment=fn)
+            hh = self.snapshot_set.get_smooth_length(0, segment=fn)
+            npart += np.size(hh)
+            near.append(self._near_cells(pos, hh, False))
+            near_pos.append(np.asarray(pos[near[-1]], dtype=np.float64))
+            near_hh.append(np.asarray(hh[near[-1]], dtype=np.float64))
+            del pos, hh
+        if self._mpi_size() > 1:
+            npart = sum(self.comm.allgather(npart))
+        #There is no gas at all, so this is the empty sentinel on every rank. If there is gas,
+        #but nothing within a smoothing length of a sightline, the search below raises an error.
+        if npart == 0:
+            return self._read_particle_data(nsegments, elem, ion, get_tau, get_species_den=get_species_den)
+        near_pos = self._allgather(np.concatenate(near_pos))
+        near_hh = self._allgather(np.concatenate(near_hh))
+        nnear = len(near_hh)
+        #Which arrays to gather. Velocity and temperature are dummies unless we asked for them.
+        need_temp = self._need_temp(elem, ion, get_tau)
+        names = [0, 2, 4] + ([1] if get_tau else []) + ([3] if need_temp else []) + ([6] if get_species_den else [])
+        shapes = {0: (0, 3), 1: (0, 3)}
+        kept = {nn: [np.empty(shapes.get(nn, (0,)))] for nn in names}
+        amumass = False
+        #Every rank must search at least once, so that if a sightline has nothing near it, every rank raises the error.
+        for fn in range(max(1, nsegments)):
+            data = self._read_particle_data(fn, elem, ion, get_tau, get_species_den=get_species_den)
+            if data[5] is False:
+                (pos, hh, inside) = (np.empty((0, 3)), np.empty(0), np.empty(0, dtype=np.int64))
+            else:
+                (pos, hh, inside) = (data[0], data[4], near[fn])
+            #The cells further away which are closer than these, found alongside every cell within a smoothing length.
+            others = np.setdiff1d(np.arange(len(hh)), inside, assume_unique=True)
+            extra = self._near_cells(np.concatenate([near_pos, np.asarray(pos[others], dtype=np.float64)]),
+                                     np.concatenate([near_hh, np.asarray(hh[others], dtype=np.float64)]), True)
+            if data[5] is False:
+                continue
+            amumass = data[5]
+            keep = np.sort(np.concatenate([inside, others[extra[extra >= nnear] - nnear]]))
+            for nn in names:
+                kept[nn].append(data[nn][keep])
+            del data, pos, hh, others
+        #Every rank knows the mass, even if it read nothing.
+        if self._mpi_size() > 1:
+            amumass = next((mm for mm in self.comm.allgather(amumass) if mm is not False), False)
+        gathered = {nn: self._allgather(np.concatenate(kept.pop(nn))) for nn in names}
+        result = [gathered.get(nn, np.zeros(1)) for nn in range(5)] + [amumass]
+        if get_species_den:
+            result.append(gathered[6])
+        return tuple(result)
 
     def _interpolate_single_file(self, nsegment, elem, ion, ll, get_tau):
         """Read arrays and perform interpolation for a single file"""
+        #With the voronoi kernel and MPI, every rank gets every cell near any sightline, although it only
+        #interpolates its own share of the sightlines. The next step, if this takes too much memory,
+        #would be to send each rank only the cells its sightlines need.
         (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
         if amumass is False:
             return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
@@ -792,7 +863,16 @@ class Spectra:
         tautail = self.tautail
         if amumass > 4.5:
             tautail /= 1e6
-        return _Particle_Interpolate(get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh, self.axis, self.cofm)
+        args = (get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
+        #With the voronoi kernel every rank has every cell near a sightline (see _read_voronoi_data), so the ranks
+        #share out the sightlines instead. Each does its own and leaves the rest zero for _sum_over_ranks to fill in.
+        if self.kernel_int != 2 or self._mpi_size() == 1:
+            return _Particle_Interpolate(*args, self.axis, self.cofm)
+        result = np.zeros((np.shape(self.cofm)[0], self.nbins))
+        lines = np.arange(self.comm.Get_rank(), np.shape(self.cofm)[0], self._mpi_size())
+        if np.size(lines) > 0:
+            result[lines] = _Particle_Interpolate(*args, np.ascontiguousarray(self.axis[lines]), np.ascontiguousarray(self.cofm[lines]))
+        return result
 
     def get_mass_frac(self, elem, fn, npart):
         """Get the mass fraction of a given species from a snapshot.
