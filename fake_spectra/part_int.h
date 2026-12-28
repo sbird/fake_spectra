@@ -41,8 +41,19 @@ class ParticleInterp: public LineAbsorption
          * peculiar velocities are ignored.
          */
         void compute_colden(double * colden, const double Pos[], const double Dens[], const double h[], const long long npart);
+        /*Number of quantities found by compute_weighted_colden*/
+        static const int NWEIGHTED = 5;
+        /*Interpolate the particles to compute binned column density, and the column density multiplied by each
+         * component of the velocity and by the temperature, finding the particles near each line only once.
+         * weighted has dimensions (NumLos, nbins, NWEIGHTED), where the last is (1, vx, vy, vz, temp) * column density.
+         * Like compute_colden, this is in physical space.
+         */
+        void compute_weighted_colden(double * weighted, const double Pos[], const double Vel[], const double Dens[], const double temp[], const double h[], const long long npart);
 
     private:
+        /*Does the work for compute_colden, and for compute_weighted_colden if weighted is true.
+         * Vel and temp are only used if weighted is true.*/
+        void interpolate_colden(double * colden, const bool weighted, const double Pos[], const double Vel[], const double Dens[], const double temp[], const double h[], const long long npart);
         const int nbins;
         const int nlos;
         const int kernel;

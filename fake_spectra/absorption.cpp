@@ -170,6 +170,11 @@ kernel(kernel_i)
  */
 void LineAbsorption::add_colden_particle(double * colden, const int nbins, const double dr2, const double dens, const double pos, const double smooth)
 {
+  add_colden_particle(colden, nbins, dr2, &dens, 1, pos, smooth);
+}
+
+void LineAbsorption::add_colden_particle(double * colden, const int nbins, const double dr2, const double dens[], const int nfields, const double pos, const double smooth)
+{
   double pos1 = pos;
   if(kernel == VORONOI_MESH)
   {
@@ -209,7 +214,9 @@ void LineAbsorption::add_colden_particle(double * colden, const int nbins, const
        * We compute int_z ρ dz
        */
       //colden in units of [den units]*[h units] * integral in terms of z
-      colden[j] += dens*kern_frac(plow, plow + boxtokpc, smooth, dr2,zrange);
+      const double frac = kern_frac(plow, plow + boxtokpc, smooth, dr2,zrange);
+      for(int k=0; k<nfields; k++)
+          colden[j*nfields+k] += dens[k]*frac;
   }
 }
 

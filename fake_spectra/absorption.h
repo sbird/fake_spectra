@@ -46,6 +46,9 @@ class LineAbsorption
          * smooth: particle smoothing length, where the kernel reaches zero (comoving kpc/h)
          */
         void add_colden_particle(double * colden, const int nbins, const double dr2, const double dens, const double ppos, const double smooth);
+        /* As above, but add several densities for the same particle, evaluating the kernel only once.
+         * dens has nfields entries, and colden has nbins * nfields: field k of bin j is colden[j*nfields+k].*/
+        void add_colden_particle(double * colden, const int nbins, const double dr2, const double dens[], const int nfields, const double ppos, const double smooth);
         void add_tau_particle(double * tau, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth);
 
     private:

@@ -47,7 +47,10 @@ class ContiguousArray
 
 
 /*****************************************************************************/
-/*Interface for SPH interpolation*/
+/*Interface for SPH interpolation. What is computed depends on the first argument, compute_tau:
+ * 0 - column density, with shape (NumLos, nbins). vel and temp are not used.
+ * 1 - optical depth, with shape (NumLos, nbins).
+ * 2 - column density multiplied by (1, vx, vy, vz, temp), with shape (NumLos, nbins, 5).*/
 extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
 {
     //Things which should be from input
@@ -55,7 +58,7 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
     long long Npart;
     //atime is not used, but kept so that the arguments do not change.
     double box100, velfac, lambda, gamma, fosc, amumass, atime, tautail;
-    npy_intp size[2];
+    npy_intp size[3];
     //Input variables in np format
     PyArrayObject *pos, *vel, *dens, *temp, *h;
     PyArrayObject *cofm, *axis;
@@ -106,6 +109,13 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
     //Malloc stuff
     size[0] = NumLos;
     size[1] = nbins;
+    size[2] = ParticleInterp::NWEIGHTED;
+
+    if(compute_tau < 0 || compute_tau > 2)
+    {
+      PyErr_SetString(PyExc_ValueError, "compute_tau must be 0 (column density), 1 (tau) or 2 (weighted column densities)\n");
+      return NULL;
+    }
 
      if(Npart != PyArray_DIM(dens,0) || Npart  != PyArray_DIM(h,0))
     {
@@ -120,18 +130,18 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
     }
 
     /*Vel and temp are indexed with the same particle indices as pos, but only
-     * when we are computing tau: the caller is free to pass a dummy for them
+     * when we are computing tau or weighting by them: the caller is free to pass a dummy for them
      * when all we want is the column density.*/
     if(compute_tau)
     {
         if(PyArray_NDIM(vel) != 2 || PyArray_DIM(vel,0) != Npart || PyArray_DIM(vel,1) != 3)
         {
-          PyErr_SetString(PyExc_ValueError, "vel must have dimensions (npart,3) to compute tau\n");
+          PyErr_SetString(PyExc_ValueError, "vel must have dimensions (npart,3) to compute tau or weighted column densities\n");
           return NULL;
         }
         if(PyArray_NDIM(temp) != 1 || PyArray_DIM(temp,0) != Npart)
         {
-          PyErr_SetString(PyExc_ValueError, "temp must be the same length as pos to compute tau\n");
+          PyErr_SetString(PyExc_ValueError, "temp must be the same length as pos to compute tau or weighted column densities\n");
           return NULL;
         }
     }
@@ -174,7 +184,7 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
         double * Vel =(double *) vel_c.data();
         double * Temp =(double *) temp_c.data();
 
-        PyArrayObject * tau_out = (PyArrayObject *) PyArray_SimpleNew(2, size, NPY_DOUBLE);
+        PyArrayObject * tau_out = (PyArrayObject *) PyArray_SimpleNew(compute_tau == 2 ? 3 : 2, size, NPY_DOUBLE);
         if ( !tau_out ){
           PyErr_SetString(PyExc_MemoryError, "Could not allocate memory for tau\n");
           return NULL;
@@ -183,7 +193,10 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
         PyArray_FILLWBYTE(tau_out, 0);
         //Do the work
         try {
-            pint.compute_tau(tau, Pos, Vel, Dens, Temp, Hh, Npart);
+            if(compute_tau == 2)
+                pint.compute_weighted_colden(tau, Pos, Vel, Dens, Temp, Hh, Npart);
+            else
+                pint.compute_tau(tau, Pos, Vel, Dens, Temp, Hh, Npart);
         }
         catch(const std::invalid_argument& err) {
             Py_DECREF(tau_out);
@@ -296,7 +309,8 @@ extern "C" PyObject * Py_Near_Cells(PyObject *self, PyObject *args)
 
 static PyMethodDef spectrae[] = {
   {"_Particle_Interpolate", Py_Particle_Interpolation, METH_VARARGS,
-   "Find absorption or column density by interpolating particles. "
+   "Find absorption (compute_tau = 1), column density (0), or column density multiplied by "
+   "(1, vx, vy, vz, temp) (2) by interpolating particles. "
    "    Arguments: compute_tau nbins, boxsize, velfac, atime, lambda, gamma, fosc, species mass (amu), pos, vel, dens, temp, h, axis, cofm"
    "    "},
   {"_Near_Cells", Py_Near_Cells, METH_VARARGS,

@@ -842,8 +842,10 @@ class Spectra:
             den2 = den
         return self.cloudy_table.ion(elem, ion, den2, temp2)
 
-    def _do_interpolation_work(self, pos, vel, elem_den, temp, hh, amumass, line, get_tau):
-        """Run the interpolation on some pre-determined arrays, spat out by _read_particle_data"""
+    def _do_interpolation_work(self, pos, vel, elem_den, temp, hh, amumass, line, get_tau, weighted=False):
+        """Run the interpolation on some pre-determined arrays, spat out by _read_particle_data.
+        If weighted is True, get_tau is ignored and the result has an extra trailing axis of length 5:
+        the column density multiplied by (1, vx, vy, vz, temp). The kernel is evaluated once for all of them."""
         #Factor of 10^-8 converts line width (lambda_X) from Angstrom to cm
         if self.turn_off_selfshield:
             gamma_X = 0
@@ -863,12 +865,13 @@ class Spectra:
         tautail = self.tautail
         if amumass > 4.5:
             tautail /= 1e6
-        args = (get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
+        mode = 2 if weighted else get_tau*1
+        args = (mode, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
         #With the voronoi kernel every rank has every cell near a sightline (see _read_voronoi_data), so the ranks
         #share out the sightlines instead. Each does its own and leaves the rest zero for _sum_over_ranks to fill in.
         if self.kernel_int != 2 or self._mpi_size() == 1:
             return _Particle_Interpolate(*args, self.axis, self.cofm)
-        result = np.zeros((np.shape(self.cofm)[0], self.nbins))
+        result = np.zeros((np.shape(self.cofm)[0], self.nbins) + ((5,) if weighted else ()))
         lines = np.arange(self.comm.Get_rank(), np.shape(self.cofm)[0], self._mpi_size())
         if np.size(lines) > 0:
             result[lines] = _Particle_Interpolate(*args, np.ascontiguousarray(self.axis[lines]), np.ascontiguousarray(self.cofm[lines]))
@@ -1240,8 +1243,46 @@ class Spectra:
         """Get the column density, and the column density weighted velocity and temperature, in each pixel for a given species.
         Returns a tuple of the same arrays as (get_col_density(elem, ion), get_velocity(elem, ion), get_temp(elem, ion)).
         They are also stored, so later calls to those functions, and save_file, will use them.
+        This is faster than calling those functions in turn: the particles are read, and those
+        near each sightline found, only once.
         """
-        return (self.get_col_density(elem, ion), self.get_velocity(elem, ion), self.get_temp(elem, ion))
+        funcs = (self.get_col_density, self.get_velocity, self.get_temp)
+        stores = (self.colden, self.velocity, self.temp)
+        missing = [store for store in stores if (elem, ion) not in store]
+        #With at most one missing there is nothing to share.
+        if len(missing) > 1:
+            for (store, result) in zip(stores, self._compute_colden_velocity_temp(elem, ion)):
+                #Keep anything we already had
+                store.setdefault((elem, ion), result)
+        return tuple(func(elem, ion) for func in funcs)
+
+    def _compute_colden_velocity_temp(self, elem, ion):
+        """Compute the column density, and the column density weighted velocity and temperature, reading the snapshot once."""
+        (colden, velocity, temp) = self._colden_vel_temp_single_file(0, elem, ion)
+        for nn in range(1, self._get_n_interp_segments()):
+            (tcolden, tvelocity, ttemp) = self._colden_vel_temp_single_file(nn, elem, ion)
+            colden += tcolden
+            velocity += tvelocity
+            temp += ttemp
+            del tcolden, tvelocity, ttemp
+        (colden, velocity, temp) = [self._sum_over_ranks(arr) for arr in (colden, velocity, temp)]
+        #Pixels with no column density have zero velocity and temperature
+        norm = np.where(colden == 0, 1, colden)
+        velocity /= norm[:, :, np.newaxis]
+        temp /= norm
+        return (colden, velocity, temp)
+
+    def _colden_vel_temp_single_file(self, fn, elem, ion):
+        """Get the column density, and the column density multiplied by the velocity and by the temperature, for a single file"""
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
+        shape = (np.shape(self.cofm)[0], self.nbins)
+        if amumass is False:
+            return (np.zeros(shape), np.zeros(shape + (3,), dtype=np.float32), np.zeros(shape))
+        #The line is not used for column densities
+        line = self.lines[("H", 1)][1215]
+        result = self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, False, weighted=True)
+        #Copy, so that we do not keep the whole array. The types are the same as from the separate functions.
+        return (result[:, :, 0].copy(), result[:, :, 1:4].astype(np.float32), result[:, :, 4].copy())
 
     def _densweightdens(self, fn, elem, ion):
         """Get the density weighted interpolated density field for a single file"""

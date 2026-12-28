@@ -750,6 +750,26 @@ def test_colden_velocity_temp(kernel, species):
         for (res, sep, both) in zip(result, again, spec.get_colden_velocity_temp(*species)):
             assert res is sep and res is both
 
+@pytest.mark.parametrize("kernel", [0, 2])
+def test_colden_velocity_temp_one_read(kernel):
+    """Check that finding all three quantities reads the velocity of each segment, and interpolates it, only once."""
+    splits = [0, 3, 7, 10]
+    spec = fake_spectra_object(splits, kernel)
+    (reads, interps) = ([], [])
+    (read, interp) = (spec.snapshot_set.get_peculiar_velocity, spec._do_interpolation_work)
+    def count_read(part_type, segment):
+        reads.append(segment)
+        return read(part_type, segment)
+    def count_interp(*args, **kwargs):
+        interps.append(1)
+        return interp(*args, **kwargs)
+    spec.snapshot_set.get_peculiar_velocity = count_read
+    spec._do_interpolation_work = count_interp
+    spec.get_colden_velocity_temp("H", 1)
+    assert reads == [0, 1, 2]
+    #The voronoi kernel uses every segment at once
+    assert len(interps) == (1 if kernel == 2 else 3)
+
 @pytest.mark.parametrize("stored", ["get_col_density", "get_velocity", "get_temp"])
 def test_colden_velocity_temp_stored(stored):
     """Check that quantities which were already computed are kept."""
