@@ -202,7 +202,9 @@ def test_arepo(tmp_path, volume):
     if volume:
         data["Volume"] = data["Masses"]/data["Density"]
     write_hdf5(tmp_path, data)
-    spec = make_spectra(tmp_path)
+    #The default kernel for Arepo is the voronoi kernel
+    assert make_spectra(tmp_path).kernel_int == 2
+    spec = make_spectra(tmp_path, kernel="tophat")
     assert spec.kernel_int == 0
     for nn in range(2):
         smooth = spec.snapshot_set.get_smooth_length(0, nn)

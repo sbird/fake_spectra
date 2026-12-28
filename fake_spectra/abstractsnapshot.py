@@ -299,21 +299,19 @@ class HDF5Snapshot(AbstractSnapshot):
     def get_kernel(self):
         """Get the integer corresponding to a density kernel for each particle.
            The types understood are defined in absorption.h and are currently:
-               0 - Top hat kernel (for Arepo)
+               0 - Top hat kernel (an option for Arepo)
                1 - SPH cubic spline kernel (for Gadget).
-               2 - A partial reconstruction of the Voronoi mesh, for Arepo.
+               2 - A partial reconstruction of the Voronoi mesh (the default for Arepo).
                3 - SPH quintic spline kernel (for modern SPH Gadget)
         """
         #We are an older Arepo version if there is a Volume key
         if "Volume" in self._f_handle["PartType0"].keys():
-            return 0
+            return 2
         #We are Gadget
         if "SmoothingLength" in self._f_handle["PartType0"].keys():
             return 1
         #We are Arepo if there is no smoothing length.
-        #return 0 for the tophat kernel. 2 is also an option,
-        #but has too many edge cases to be the default.
-        return 0
+        return 2
 
 class BigFileSnapshot(AbstractSnapshot):
     """Specialised class for loading HDF5 snapshots"""

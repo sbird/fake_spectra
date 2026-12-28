@@ -86,9 +86,9 @@ class Spectra:
                       Default is gas_properties.GasProperties which reads both of these from the particle output.
             gasprop_args - Dictionary of extra arguments to be fed to gasprop, if gasprop is not the default.
             kernel - Interpolation method to use. The default is to select the method based on the type of simulation:
-                     this will use a top hat kernel if we are Arepo and an SPH kernel for Gadget.
+                     this will use the Voronoi kernel if we are Arepo and an SPH kernel for Gadget.
                      Other options are "voronoi" which forces the Voronoi kernel, "tophat" which forces a flat tophat
-                     kernel (a good back up for large Arepo simulations) "quintic" for a quintic SPh kernel as used in modern SPH
+                     kernel (a back up for large Arepo simulations, which takes less memory) "quintic" for a quintic SPH kernel as used in modern SPH
                      and "cubic" or "sph" for an old-school cubic SPH kernel.
                      HDF5 snapshots do not say which SPH kernel they used, and we assume it is cubic:
                      set "quintic" for a Gadget-3 compiled with QUINTIC_KERNEL.
