@@ -100,6 +100,30 @@ def all_quantities(spec, metals=False):
         result.append(spec.compute_spectra("C", 4, 1548, False))
     return result
 
+@pytest.mark.parametrize("kernel", ["cubic", "voronoi"])
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_colden_velocity_temp_mpi(base, size, kernel):
+    """Finding the column density, velocity and temperature together should be the same as separately, for any number of ranks."""
+    single = make_spectra(base, kernel=kernel)
+    expected = (single.get_col_density("H", 1), single.get_velocity("H", 1), single.get_temp("H", 1))
+    for results in run_ranks(lambda mpi: make_spectra(base, MPI=mpi, kernel=kernel).get_colden_velocity_temp("H", 1), size):
+        for (res, exp) in zip(results, expected):
+            assert np.max(np.abs(exp)) > 0
+            np.testing.assert_allclose(res, exp, rtol=1e-4, atol=1e-5*np.max(np.abs(exp)))
+
+@pytest.mark.parametrize("kernel", ["cubic", "voronoi"])
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_tau_lines_mpi(base, size, kernel):
+    """Finding several lines together should be the same as separately, for any number of ranks."""
+    lines = (1215, 1025, 972)
+    single = make_spectra(base, kernel=kernel)
+    expected = [single.get_tau("H", 1, line) for line in lines]
+    for results in run_ranks(lambda mpi: make_spectra(base, MPI=mpi, kernel=kernel).get_tau("H", 1, lines), size):
+        assert len(results) == len(lines)
+        for (res, exp) in zip(results, expected):
+            assert np.max(np.abs(exp)) > 0
+            np.testing.assert_allclose(res, exp, rtol=1e-4, atol=1e-5*np.max(np.abs(exp)))
+
 #There are two files, so the larger sizes have ranks with nothing to read.
 @pytest.mark.parametrize("size", [1, 2, 3, 5])
 def test_voronoi_mpi(tmp_path, size):
@@ -131,6 +155,28 @@ def test_voronoi_mpi_empty_sightline(tmp_path, size):
         with pytest.raises(ValueError, match="sightlines have no gas cells"):
             make_spectra(tmp_path, MPI=mpi, kernel="voronoi").compute_spectra("H", 1, 1215, False)
     run_ranks(run, size)
+
+@pytest.mark.parametrize("kernel", [0, 2])
+def test_double_precision(kernel):
+    """Everything should be in double precision, however the particles are split between ranks and segments.
+    The first segment is empty, so has nothing to interpolate."""
+    def get_results(spec):
+        return [spec.compute_spectra("C", 4, 1548, True), spec.compute_spectra("C", 4, (1548, 1550), True),
+                *spec.get_colden_velocity_temp("C", 4), spec.get_dens_weighted_density("C", 4),
+                spec._get_mass_weight_quantity(spec._temp_single_file, "C", 4)]
+    expected = get_results(fake_spectra_object([0, 10], kernel))
+    bounds = [[0, 0, 4], [4, 4, 10]]
+    def run(mpi):
+        spec = fake_spectra_object([0, 10], kernel)
+        spec.snapshot_set.splits = bounds[mpi.Get_rank()]
+        (spec.MPI, spec.comm, spec.rank) = (mpi, mpi, mpi.Get_rank())
+        return get_results(spec)
+    serial = get_results(fake_spectra_object([0, 0, 4, 10], kernel))
+    for results in [serial] + run_ranks(run, len(bounds)):
+        for (res, exp) in zip(results, expected):
+            assert np.max(np.abs(exp)) > 0
+            assert res.dtype == np.float64 and exp.dtype == np.float64
+            np.testing.assert_allclose(res, exp, rtol=1e-12, atol=1e-13*np.max(np.abs(exp)))
 
 def test_voronoi_mpi_segments():
     """Each pixel of the fake snapshot is one cell, so with the voronoi kernel the weighted quantities

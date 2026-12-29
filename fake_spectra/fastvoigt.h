@@ -57,15 +57,21 @@ struct VoigtTable
 /*Built once, at startup: defined in absorption.cpp.*/
 extern const VoigtTable voigt_table;
 
-/* H(a,u) to first order in a. Only call this for a < VOIGT_AMAX;
- * profile() in singleabs.h does the check. */
-inline double fast_voigt(const double uu, const double aa)
+/* The two terms of H(a,u) to first order in a, so that H = gauss + a * h1.
+ * Neither depends on a, so they are the same for every line of a species.*/
+struct VoigtTerms
+{
+    double gauss;
+    double h1;
+};
+
+inline VoigtTerms fast_voigt_terms(const double uu)
 {
     const double u = fabs(uu);
     if (u >= VOIGT_UMAX) {
         /*Asymptotic series for H1: the Gaussian is < 3e-16 here.*/
         const double u2 = 1./(u*u);
-        return aa*M_2_SQRTPI/2*u2*(1 + u2*(1.5 + u2*(3.75 + u2*(13.125 + 59.0625*u2))));
+        return {0, M_2_SQRTPI/2*u2*(1 + u2*(1.5 + u2*(3.75 + u2*(13.125 + 59.0625*u2))))};
     }
     const double x = u*(VOIGT_NTAB/VOIGT_UMAX);
     const int i = (int) x;
@@ -76,7 +82,15 @@ inline double fast_voigt(const double uu, const double aa)
     const double d = f*(VOIGT_UMAX/VOIGT_NTAB);
     const double t = -d*(2*i*(VOIGT_UMAX/VOIGT_NTAB) + d);
     const double ex = voigt_table.gau[i]*(1+t*(1+t*(0.5+t*(1./6+t*(1./24)))));
-    return ex + aa*(voigt_table.h1[i] + f*voigt_table.dh1[i]);
+    return {ex, voigt_table.h1[i] + f*voigt_table.dh1[i]};
+}
+
+/* H(a,u) to first order in a. Only call this for a < VOIGT_AMAX;
+ * profile() in singleabs.h does the check. */
+inline double fast_voigt(const double uu, const double aa)
+{
+    const VoigtTerms terms = fast_voigt_terms(uu);
+    return terms.gauss + aa*terms.h1;
 }
 
 #endif

@@ -100,8 +100,8 @@ class RateNetworkGas(gas_properties.GasProperties):
         #expecting units of 10^-10 ergs/g
         ienergy = self.absnap.get_data(part_type, "InternalEnergy", segment=segment)*self.units.UnitInternalEnergy_in_cgs/1e10
         ienergy = self._get_ienergy_rescaled(density, ienergy)
-        ldensity = np.log(density).astype(np.float32, copy=False)
-        lienergy = np.log(ienergy).astype(np.float32, copy=False)
+        ldensity = np.log(density)
+        lienergy = np.log(ienergy)
         #Clamp the temperatures : hot gas has the same neutral fraction of 0 anyway.
         ie = np.where(lienergy >= np.max(self.ienergygrid))
         lienergy[ie] = np.max(self.ienergygrid)*0.99

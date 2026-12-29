@@ -171,27 +171,55 @@ class SingleAbsorber
          */
         double tau_kern_outer(const double vlow, const double vhigh)
         {
+            return tau_kern_outer(vlow, vhigh, aa);
+        }
+
+        /*As above, but for a line with a different Voigt parameter, aa_line. Lines of the same species have
+         * the same btherm, so they can share the sample points and kernel weights found in the constructor.*/
+        double tau_kern_outer(const double vlow, const double vhigh, const double aa_line)
+        {
+            if(aa_line <= VOIGT_AMAX) {
+                const VoigtTerms terms = tau_kern_terms(vlow, vhigh);
+                return terms.gauss + aa_line*terms.h1;
+            }
+            //Only the first entry is used
+            return bin_average(vlow, vhigh, [aa_line](const double uu) { return VoigtTerms{profile(uu, aa_line), 0}; }).gauss;
+        }
+
+        /*The two terms of the mean optical depth in the bin, which is gauss + aa * h1 for any aa <= VOIGT_AMAX.
+         * These are the same for every line of a species, so need only be found once.*/
+        VoigtTerms tau_kern_terms(const double vlow, const double vhigh)
+        {
+            return bin_average(vlow, vhigh, fast_voigt_terms);
+        }
+
+    private:
+        /*Does the average over the bin described above tau_kern_outer. func(u) is the broadening function.*/
+        template <typename Func> inline VoigtTerms bin_average(const double vlow, const double vhigh, const Func& func)
+        {
             assert(vhigh >= vlow);
             //If the bin width is less than half
             //the thermal broadening scale,
             //no need to subsample
             if ((vhigh - vlow) < btherm/2.)
             {
-              return tau_kern_inner((vhigh+vlow)/2.);
+              return tau_kern_inner((vhigh+vlow)/2., func);
             }
             const int npoints = 2*ceil((vhigh - vlow)/(btherm/2.)/2)+1.;
-            double total = tau_kern_inner(vlow)/2.;
+            const VoigtTerms first = tau_kern_inner(vlow, func);
+            const VoigtTerms last = tau_kern_inner(vhigh, func);
+            VoigtTerms total = {(first.gauss + last.gauss)/2., (first.h1 + last.h1)/2.};
             const double deltav=(vhigh-vlow)/(npoints-1);
             for(int i=1; i< npoints-1; ++i)
             {
                 const double vv = i*deltav+vlow;
-                total += tau_kern_inner(vv);
+                const VoigtTerms inner = tau_kern_inner(vv, func);
+                total.gauss += inner.gauss;
+                total.h1 += inner.h1;
             }
-            total += tau_kern_inner(vhigh)/2.;
-            return total/(npoints-1);
+            return {total.gauss/(npoints-1), total.h1/(npoints-1)};
         }
 
-    private:
         /* This gives us the optical depth at velocity vouter, from a convolution of the density and
          * broadening function.
          * This is:
@@ -205,21 +233,24 @@ class SingleAbsorber
          * vouter: velocity value for the outer integral. This should be v_bin - v_particle.
          * btherm: thermal b parameter: sqrt(2kT/m)
          * vsmooth: smoothing length in velocity units (km/s)
+         * func: the broadening function, as a function of (v - v')/btherm
          */
-        inline double tau_kern_inner(const double vouter)
+        template <typename Func> inline VoigtTerms tau_kern_inner(const double vouter, const Func& func)
         {
             //The sample points over the kernel support and their weights (which
             //include the integration measure) are precomputed in the constructor:
             //only the broadening function depends on the bin.
-            double total = 0;
+            double gauss = 0, h1 = 0;
             const double ibtherm = 1./btherm;
             for(int i=0; i<m_npoint; ++i)
             {
                 //The difference between this velocity bin and the particle velocity
                 const double T0 = (m_vv[i] - vouter)*ibtherm;
-                total += m_weight[i]*profile(T0, aa);
+                const VoigtTerms terms = func(T0);
+                gauss += m_weight[i]*terms.gauss;
+                h1 += m_weight[i]*terms.h1;
             }
-            return total;
+            return {gauss, h1};
         }
 
         const double btherm;

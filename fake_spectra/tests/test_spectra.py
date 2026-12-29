@@ -20,7 +20,7 @@ def load_savefile(self,savefile=None):
 def _interpolate_single_file(self,fn, elem, ion, ll, get_tau):
 def _read_particle_data(self,fn, elem, ion, get_tau):
 def _do_interpolation_work(self,pos, vel, elem_den, temp, hh, amumass, line, get_tau):
-def _vel_single_file(self,fn, elem, ion):
+def _colden_vel_temp_single_file(self,fn, elem, ion):
 def _temp_single_file(self,fn, elem, ion):
 def compute_spectra(self,elem, ion, ll, get_tau):
 def get_mass_frac(self,elem, data, ind):
@@ -728,6 +728,163 @@ def test_voronoi_segments():
     (one, many) = [fake_spectra_object(splits, 0) for splits in ([0, 10], [0, 3, 3, 7, 10])]
     for func in ("get_density", "get_temp", "get_velocity", "get_dens_weighted_density"):
         np.testing.assert_allclose(getattr(one, func)("H", 1), getattr(many, func)("H", 1), rtol=1e-5)
+
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+@pytest.mark.parametrize("species", [("H", 1), ("H", -1), ("C", 4)])
+def test_colden_velocity_temp(kernel, species):
+    """Check that finding the column density, velocity and temperature together
+    is the same as finding them separately, and that all three are stored."""
+    for splits in ([0, 10], [0, 3, 3, 7, 10]):
+        separate = fake_spectra_object(splits, kernel)
+        expected = (separate.get_col_density(*species), separate.get_velocity(*species), separate.get_temp(*species))
+        spec = fake_spectra_object(splits, kernel)
+        result = spec.get_colden_velocity_temp(*species)
+        assert len(result) == 3
+        for (res, exp) in zip(result, expected):
+            assert np.max(np.abs(exp)) > 0
+            assert (res.shape, res.dtype) == (exp.shape, exp.dtype)
+            np.testing.assert_allclose(res, exp, rtol=1e-5)
+        #They should be stored, so that there is no need to read the snapshot again.
+        spec.snapshot_set = None
+        again = (spec.get_col_density(*species), spec.get_velocity(*species), spec.get_temp(*species))
+        for (res, sep, both) in zip(result, again, spec.get_colden_velocity_temp(*species)):
+            assert res is sep and res is both
+
+@pytest.mark.parametrize("func", ["get_colden_velocity_temp", "get_velocity"])
+@pytest.mark.parametrize("kernel", [0, 2])
+def test_colden_velocity_temp_one_read(kernel, func):
+    """Check that finding all three quantities, or just the velocity, reads the velocity of each segment, and interpolates it, only once."""
+    splits = [0, 3, 7, 10]
+    spec = fake_spectra_object(splits, kernel)
+    (reads, interps) = ([], [])
+    (read, interp) = (spec.snapshot_set.get_peculiar_velocity, spec._do_interpolation_work)
+    def count_read(part_type, segment):
+        reads.append(segment)
+        return read(part_type, segment)
+    def count_interp(*args, **kwargs):
+        interps.append(1)
+        return interp(*args, **kwargs)
+    spec.snapshot_set.get_peculiar_velocity = count_read
+    spec._do_interpolation_work = count_interp
+    getattr(spec, func)("H", 1)
+    #The column density is stored, so this should not interpolate again.
+    spec.get_col_density("H", 1)
+    assert reads == [0, 1, 2]
+    #The voronoi kernel uses every segment at once
+    assert len(interps) == (1 if kernel == 2 else 3)
+
+@pytest.mark.parametrize("stored", ["get_col_density", "get_velocity", "get_temp"])
+def test_colden_velocity_temp_stored(stored):
+    """Check that quantities which were already computed are kept."""
+    spec = fake_spectra_object([0, 3, 10], 0)
+    before = getattr(spec, stored)("H", 1)
+    result = spec.get_colden_velocity_temp("H", 1)
+    assert any(before is res for res in result)
+    expected = fake_spectra_object([0, 3, 10], 0).get_colden_velocity_temp("H", 1)
+    for (res, exp) in zip(result, expected):
+        np.testing.assert_allclose(res, exp, rtol=1e-5)
+
+#The Voigt function uses a different method above VOIGT_AMAX. For HI the first temperature is hot enough that no line reaches this,
+#the second only Lyman alpha, and the third every line here.
+@pytest.mark.parametrize("temp", [1e4, 1.5e3, 1.])
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+@pytest.mark.parametrize("species,lines", [(("H", 1), (1025, 1215, 972)), (("H", -1), (1215, 1025)), (("C", 4), (1548, 1550))])
+def test_tau_lines(species, lines, kernel, temp):
+    """Check that finding several lines together is the same as finding them separately."""
+    for splits in ([0, 10], [0, 3, 3, 7, 10]):
+        def make():
+            spec = fake_spectra_object(splits, kernel)
+            spec.tau = {}
+            spec.nbins = 200
+            spec.dvbin = spec.box/spec.nbins
+            spec.snapshot_set.data["Temperature"][:] = temp
+            #Strong enough to have damping wings
+            spec.snapshot_set.data["Density"] *= 1e15
+            return spec
+        separate = make()
+        expected = [separate.get_tau(*species, line) for line in lines]
+        spec = make()
+        result = spec.get_tau(*species, lines)
+        assert isinstance(result, tuple) and len(result) == len(lines)
+        for (line, res, exp) in zip(lines, result, expected):
+            assert np.max(exp) > 0
+            assert (res.shape, res.dtype) == (exp.shape, exp.dtype)
+            np.testing.assert_allclose(res, exp, rtol=1e-10)
+            np.testing.assert_array_equal(spec.get_tau(*species, line), res)
+
+def test_tau_lines_stored():
+    """Check that only lines we do not have are computed, and all of them only once."""
+    spec = fake_spectra_object([0, 3, 7, 10], 0)
+    spec.tau = {}
+    interps = []
+    interp = spec._do_interpolation_work
+    def count_interp(*args, **kwargs):
+        interps.append(args[6])
+        return interp(*args, **kwargs)
+    spec._do_interpolation_work = count_interp
+    lya = spec.get_tau("H", 1, 1215)
+    interps.clear()
+    #Once for each segment. Any sequence will do, and lines may be repeated.
+    result = spec.get_tau("H", 1, [1025, 1215, 972, 1025])
+    assert [len(line) for line in interps] == [2, 2, 2]
+    assert result[1] is lya
+    np.testing.assert_array_equal(result[0], result[3])
+    interps.clear()
+    #Everything is stored
+    for (res, exp) in zip(spec.get_tau("H", 1, np.array([1215, 972]), number=0), (result[1], result[2])):
+        np.testing.assert_array_equal(res, exp[0])
+    #A sequence of one line is still a tuple
+    assert len(spec.get_tau("H", 1, (1215,))) == 1
+    assert spec.get_tau("H", 1, ()) == ()
+    assert len(interps) == 0
+    again = spec.get_tau("H", 1, (1215, 1025), force_recompute=True)
+    assert len(interps) == 3
+    assert again[0] is not lya
+    np.testing.assert_allclose(again[0], lya)
+    #Not a line of this species
+    for ion in (1, -1):
+        with pytest.raises(KeyError):
+            spec.get_tau("H", ion, (1215, 1548))
+
+#CIV has two lines, and FeII more than are computed together.
+@pytest.mark.parametrize("species", [("C", 4), ("Fe", 2)])
+@pytest.mark.parametrize("kernel", [0, 2])
+def test_observer_tau(species, kernel):
+    """Check that the observer tau is the strongest line which is not saturated, comparing to each line computed alone."""
+    spec = fake_spectra_object([0, 3, 10], kernel)
+    #A sightline through the cells, and for the tophat kernel another near their edge
+    spec.cofm = np.array([[50., 50., 50.], [50., 50., 50. if kernel == 2 else 69.]])
+    spec.axis = np.array([1, 1], dtype=np.int32)
+    (spec.NumLos, spec.spec_res, spec.tau_obs) = (2, 0, {})
+    metals = spec.snapshot_set.data["GFM_Metals"]
+    metals[:, spec.species.index("Fe")] = 0.1
+    interps = []
+    interp = spec._do_interpolation_work
+    def count_interp(*args, **kwargs):
+        interps.append(args[6])
+        return interp(*args, **kwargs)
+    spec._do_interpolation_work = count_interp
+    lines = tuple(spec.lines[species])
+    #Scale so that the strongest line has a maximum optical depth of 10
+    strongest = max(np.max(spec.compute_spectra(*species, ll, True)) for ll in lines)
+    spec.snapshot_set.data["Density"] *= 10/strongest
+    taus = np.array([spec.compute_spectra(*species, ll, True) for ll in lines])
+    interps.clear()
+    result = spec.get_observer_tau(*species)
+    #Every line once for each segment, sharing the interpolation
+    nseg = 1 if kernel == 2 else 2
+    assert sum(len(line) for line in interps) == nseg*len(lines)
+    assert len(interps) == nseg*np.ceil(len(lines)/8)
+    for ii in range(2):
+        maxtau = np.max(taus[:, ii], axis=-1)
+        good = np.where((maxtau > 0.1)*(maxtau < 3))[0]
+        if len(good) > 0:
+            best = good[np.argmax(maxtau[good])]
+        else:
+            visible = np.where(maxtau > 0.1)[0]
+            best = visible[np.argmin(maxtau[visible])]
+        np.testing.assert_allclose(result[ii], taus[best, ii], rtol=1e-5)
+    np.testing.assert_array_equal(spec.get_observer_tau(*species, number=1), result[1])
 
 def test_voronoi_tau_box_edge():
     """Check that a cell which starts exactly at the edge of the box absorbs like any other.

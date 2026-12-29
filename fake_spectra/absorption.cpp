@@ -154,14 +154,22 @@ kern_frac_func get_kern_frac(const int kernel)
 //Factor of 1e5 in bfac converts from cm/s to km/s
 //Factor of 1e5 in voigt_fac converts from cm/s to km/s
 LineAbsorption::LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail):
+LineAbsorption(1, &lambda, &gamma, &fosc, amumass, velfac_i, boxsize, kernel_i, tautail)
+{
+}
+
+LineAbsorption::LineAbsorption(const int nlines, const double lambda[], const double gamma[], const double fosc[], const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail):
 tautail(tautail),
-sigma_a( sqrt(3.0*M_PI*SIGMA_T/8.0) * lambda  * fosc ),
 bfac( sqrt(2.0*BOLTZMANN/(amumass*PROTONMASS))/1e5 ),
-voigt_fac( gamma*lambda/(4.*M_PI)/1e5 ),
 velfac(velfac_i), vbox(boxsize*velfac_i),
 kern_frac(get_kern_frac(kernel_i)),
 kernel(kernel_i)
 {
+  for(int l = 0; l < nlines; ++l)
+  {
+      sigma_a.push_back(sqrt(3.0*M_PI*SIGMA_T/8.0) * lambda[l]  * fosc[l]);
+      voigt_fac.push_back(gamma[l]*lambda[l]/(4.*M_PI)/1e5);
+  }
 }
 
 /* Add the absorption from a particle to the spectrum in the array
@@ -169,6 +177,11 @@ kernel(kernel_i)
  * The slightly C-style interface is so we can easily use the data in python
  */
 void LineAbsorption::add_colden_particle(double * colden, const int nbins, const double dr2, const double dens, const double pos, const double smooth)
+{
+  add_colden_particle(colden, nbins, dr2, &dens, 1, pos, smooth);
+}
+
+void LineAbsorption::add_colden_particle(double * colden, const int nbins, const double dr2, const double dens[], const int nfields, const double pos, const double smooth)
 {
   double pos1 = pos;
   if(kernel == VORONOI_MESH)
@@ -209,11 +222,23 @@ void LineAbsorption::add_colden_particle(double * colden, const int nbins, const
        * We compute int_z ρ dz
        */
       //colden in units of [den units]*[h units] * integral in terms of z
-      colden[j] += dens*kern_frac(plow, plow + boxtokpc, smooth, dr2,zrange);
+      const double frac = kern_frac(plow, plow + boxtokpc, smooth, dr2,zrange);
+      for(int k=0; k<nfields; k++)
+          colden[j*nfields+k] += dens[k]*frac;
   }
 }
 
 void LineAbsorption::add_tau_particle(double * tau, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth)
+{
+  add_tau_lines(tau, 0, 1, nbins, dr2, dens, ppos, pvel, temp, smooth);
+}
+
+void LineAbsorption::add_tau_particle(double * tau, const long long stride, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth)
+{
+  add_tau_lines(tau, stride, sigma_a.size(), nbins, dr2, dens, ppos, pvel, temp, smooth);
+}
+
+void LineAbsorption::add_tau_lines(double * tau, const long long stride, const int nlines, const int nbins, const double dr2, const double dens, const double ppos, const double pvel, const double temp, const double smooth)
 {
   /* Velocity of particle parallel to los: pos in kpc/h comoving
      to vel in km/s physical. Note that gadget velocities come comoving,
@@ -239,46 +264,69 @@ void LineAbsorption::add_tau_particle(double * tau, const int nbins, const doubl
   // Create absorption object
   double val1 = velfac*dr2;
   if(kernel != VORONOI_MESH) val1 *= velfac;
-  SingleAbsorber absorber ( btherm, val1, velfac*smooth, voigt_fac/btherm, kernel);
+  SingleAbsorber absorber ( btherm, val1, velfac*smooth, voigt_fac[0]/btherm, kernel);
   // Do the tau integral for each bin
   const double bintov = vbox/nbins;
-  // Amplitude factor for the strength of the transition.
+  // Amplitude factor for the strength of the transition, to be multiplied by sigma_a for each line.
   // sqrt(pi)*c / btherm comes from the profile.
   //Extra factor of 1e5 because LIGHT is in cm/s and btherm is in km/s
-  const double amp = sigma_a / sqrt(M_PI) * (LIGHT/1e5/btherm);
+  const double amp = 1 / sqrt(M_PI) * (LIGHT/1e5/btherm);
   //Bin nearest the particle
   const int zmax = floor(vel/bintov);
-  //Go from nearest the particle to half a box away.
+  //The lines which have not yet reached tautail are the first nactive entries.
+  //This is on the stack because a small heap array can be placed on the same cache line as sigma_a or voigt_fac,
+  //which every thread reads. Writing to it then slows down all the other threads.
+  //NSTACK counts atomic lines, not sightlines. It matches the batch size in get_observer_tau: more lines use the heap.
+  const int NSTACK = 8;
+  int active_stack[NSTACK];
+  std::vector<int> active_heap;
+  if(nlines > NSTACK)
+      active_heap.resize(nlines);
+  int * active = nlines > NSTACK ? &active_heap[0] : active_stack;
+  //Go from nearest the particle to half a box away, first forwards and then backwards.
   //After that we certainly want to stop as we will have wrapped around.
   //This means that damping wings which span a whole box will be cut off at the edges.
-  for(int z=zmax; z<zmax+nbins/2; ++z)
+  for(int dir = 1; dir >= -1; dir -= 2)
   {
-      double vlow = z*bintov - vel;
-      //dens is in atoms/cm^3, amp is in cm^2. tau_kern_outer returns in velocity units (here km/s),
-      //so then we have units of the end of km/s /cm, and need to divide by velfac to get kpc/h/cm
-      const double taulast=amp*dens*absorber.tau_kern_outer(vlow, vlow+bintov)/velfac;
-      // Make sure index is properly wrapped
-      int j = z % nbins;
-      if (j<0)
-        j+=nbins;
-      tau[j]+=taulast;
-      //Absorption will only decrease as you go further from the particle.
-      if(taulast < tautail)
-        break;
-  }
-  //Go from the particle backwards
-  for(int z=zmax-1; z>=zmax-nbins/2; --z)
-  {
-      double vlow = z*bintov - vel;
-      const double taulast=amp*dens*absorber.tau_kern_outer(vlow, vlow+bintov)/velfac;
-      // Make sure index is properly wrapped
-      int j = z % nbins;
-      if (j<0)
-        j+=nbins;
-      tau[j]+=taulast;
-      //Absorption will only decrease as you go further from the particle.
-      if(taulast < tautail)
-        break;
+      int nactive = nlines;
+      for(int l = 0; l < nlines; ++l)
+          active[l] = l;
+      int z = (dir > 0 ? zmax : zmax - 1);
+      for(int n = 0; n < nbins/2 && nactive > 0; ++n, z += dir)
+      {
+          const double vlow = z*bintov - vel;
+          // Make sure index is properly wrapped
+          int j = z % nbins;
+          if (j<0)
+            j+=nbins;
+          //The part of the profile which is the same for each line, found when a line first needs it.
+          VoigtTerms terms = {0, 0};
+          bool have_terms = false;
+          int nkeep = 0;
+          for(int k = 0; k < nactive; ++k)
+          {
+              const int l = active[k];
+              const double aa = voigt_fac[l]/btherm;
+              double prof;
+              if(aa <= VOIGT_AMAX) {
+                  if(!have_terms)
+                      terms = absorber.tau_kern_terms(vlow, vlow+bintov);
+                  have_terms = true;
+                  prof = terms.gauss + aa*terms.h1;
+              }
+              else
+                  prof = absorber.tau_kern_outer(vlow, vlow+bintov, aa);
+              //dens is in atoms/cm^3, amp*sigma_a is in cm^2. The profile is in velocity units (here km/s),
+              //so then we have units of the end of km/s /cm, and need to divide by velfac to get kpc/h/cm
+              const double taulast=sigma_a[l]*amp*dens*prof/velfac;
+              tau[l*stride+j]+=taulast;
+              //Absorption will only decrease as you go further from the particle, so
+              //this line is finished once it is small enough.
+              if(!(taulast < tautail))
+                active[nkeep++] = l;
+          }
+          nactive = nkeep;
+      }
   }
 }
 

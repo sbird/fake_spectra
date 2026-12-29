@@ -178,10 +178,16 @@ def test_weighted_quantities(tmp_path):
         np.testing.assert_allclose(spec.get_dens_weighted_density("H", ion), expected, rtol=2e-2)
     #The files may be read in any order
     temp = np.empty(len(data["Density"]))
+    vel = np.empty_like(data["Velocities"])
     for nn in range(2):
         pos = spec.snapshot_set.get_data(0, "Position", nn)
-        temp[np.argmin(distance(pos, data["Coordinates"]), axis=1)] = spec.gasprop.get_temp(0, nn)
+        ind = np.argmin(distance(pos, data["Coordinates"]), axis=1)
+        temp[ind] = spec.gasprop.get_temp(0, nn)
+        vel[ind] = spec.snapshot_set.get_peculiar_velocity(0, segment=nn)
     np.testing.assert_allclose(spec.get_temp("H", -1), sph_column(spec, data, cubic, temp)/norm, rtol=2e-2)
+    #Velocities have either sign, so compare to their typical size
+    for ax in range(3):
+        np.testing.assert_allclose(spec.get_velocity("H", -1)[:, :, ax], sph_column(spec, data, cubic, vel[:, ax])/norm, atol=2e-2*np.std(vel))
 
 def test_mass_table(tmp_path):
     """Gadget puts the mass in the header if it is the same for all particles"""

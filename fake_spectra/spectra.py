@@ -695,30 +695,37 @@ class Spectra:
         #With the voronoi kernel and MPI, every rank gets every cell near any sightline, although it only
         #interpolates its own share of the sightlines. The next step, if this takes too much memory,
         #would be to send each rank only the cells its sightlines need.
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
-        if amumass is False:
-            return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
-        if get_tau:
-            #Allow us to compute absorption profiles assuming all
-            #of one element is in the absorbing state
-            if ion == -1:
-                #Slight hack: try every ion in turn until we find the one with this line
-                for ii in range(8):
-                    try:
-                        line = self.lines[(elem, ii)][ll]
-                    except KeyError:
-                        continue
-                    break
-            else:
-                line = self.lines[(elem, ion)][ll]
-        else:
+        #Find the lines first, so that asking for one we do not have is an error before we read anything.
+        if not get_tau:
             #If get_tau is false, we don't use the line data
             #(only the density), so we can set this as we like.
             #Setting something makes writing the interfaces easier,
             #because C doesn't have default arguments.
             line = self.lines[("H", 1)][1215]
-        # print(pos.shape, vel.shape, elem_den.shape, temp.shape, hh.shape, amumass)
+        elif isinstance(ll, tuple):
+            line = [self._find_line(elem, ion, ll1) for ll1 in ll]
+        else:
+            line = self._find_line(elem, ion, ll)
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
+        if amumass is False:
+            shape = (np.shape(self.cofm)[0], self.nbins)
+            if isinstance(line, list):
+                shape = (len(line),) + shape
+            return np.zeros(shape)
         return self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, get_tau)
+
+    def _find_line(self, elem, ion, ll):
+        """Get the data for a line. If ion is -1, find the line from any ion of this element:
+        this allows us to compute absorption profiles assuming all of the element is in the absorbing state."""
+        if ion != -1:
+            return self.lines[(elem, ion)][ll]
+        #Slight hack: try every ion in turn until we find the one with this line
+        for ii in range(8):
+            try:
+                return self.lines[(elem, ii)][ll]
+            except KeyError:
+                continue
+        raise KeyError("No ion of %s has a line at %s" % (elem, ll))
 
     def _read_particle_data(self, fn, elem, ion, get_tau, get_species_den=False):
         """Read the particle data for a single interpolation.
@@ -842,13 +849,20 @@ class Spectra:
             den2 = den
         return self.cloudy_table.ion(elem, ion, den2, temp2)
 
-    def _do_interpolation_work(self, pos, vel, elem_den, temp, hh, amumass, line, get_tau):
-        """Run the interpolation on some pre-determined arrays, spat out by _read_particle_data"""
+    def _do_interpolation_work(self, pos, vel, elem_den, temp, hh, amumass, line, get_tau, weighted=False):
+        """Run the interpolation on some pre-determined arrays, spat out by _read_particle_data.
+        If weighted is True, get_tau is ignored and the result has an extra trailing axis of length 5:
+        the column density multiplied by (1, vx, vy, vz, temp). The kernel is evaluated once for all of them.
+        If line is a list of lines, get_tau must be True and the result has an extra leading axis with
+        the optical depth for each line. Again the kernel is evaluated once for all of them."""
         #Factor of 10^-8 converts line width (lambda_X) from Angstrom to cm
-        if self.turn_off_selfshield:
-            gamma_X = 0
+        multiple = isinstance(line, list)
+        if multiple:
+            (lambda_X, gamma_X, fosc_X) = np.array([(ll.lambda_X*1e-8, ll.gamma_X, ll.fosc_X) for ll in line]).T
         else:
-            gamma_X = line.gamma_X
+            (lambda_X, gamma_X, fosc_X) = (line.lambda_X*1e-8, line.gamma_X, line.fosc_X)
+        if self.turn_off_selfshield:
+            gamma_X = 0*gamma_X
         #The interpolation works in double precision throughout and takes its
         #particle data that way. A double precision snapshot, which is what a
         #modern simulation writes, is already double here and this is free;
@@ -863,15 +877,16 @@ class Spectra:
         tautail = self.tautail
         if amumass > 4.5:
             tautail /= 1e6
-        args = (get_tau*1, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, line.lambda_X*1e-8, gamma_X, line.fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
+        mode = 2 if weighted else get_tau*1
+        args = (mode, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, lambda_X, gamma_X, fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
         #With the voronoi kernel every rank has every cell near a sightline (see _read_voronoi_data), so the ranks
         #share out the sightlines instead. Each does its own and leaves the rest zero for _sum_over_ranks to fill in.
         if self.kernel_int != 2 or self._mpi_size() == 1:
             return _Particle_Interpolate(*args, self.axis, self.cofm)
-        result = np.zeros((np.shape(self.cofm)[0], self.nbins))
+        result = np.zeros(((len(line),) if multiple else ()) + (np.shape(self.cofm)[0], self.nbins) + ((5,) if weighted else ()))
         lines = np.arange(self.comm.Get_rank(), np.shape(self.cofm)[0], self._mpi_size())
         if np.size(lines) > 0:
-            result[lines] = _Particle_Interpolate(*args, np.ascontiguousarray(self.axis[lines]), np.ascontiguousarray(self.cofm[lines]))
+            result[(slice(None), lines) if multiple else lines] = _Particle_Interpolate(*args, np.ascontiguousarray(self.axis[lines]), np.ascontiguousarray(self.cofm[lines]))
         return result
 
     def get_mass_frac(self, elem, fn, npart):
@@ -1001,6 +1016,9 @@ class Spectra:
         where V is the Voigt profile, b(x)^2 = 2k_B T /m_x c^2 is the velocity dispersion.
         and v_pec is the peculiar velocity.
         sigma_X is the cross-section for this transition.
+
+        If ll is a tuple, compute the optical depth for each of these lines.
+        The result then has an extra leading axis, for the line.
         """
         #Get array sizes
         nsegments = self._get_n_interp_segments()
@@ -1019,8 +1037,8 @@ class Spectra:
         This is collective, so must be called by every rank."""
         if self.MPI is None:
             return result
-        # Make sure the data is contiguous in memory
-        result = np.ascontiguousarray(result, np.float32)
+        # Make sure the data is contiguous in memory, and has the same type on every rank
+        result = np.ascontiguousarray(result, np.float64)
         self.comm.Allreduce(self.MPI.IN_PLACE, result, op=self.MPI.SUM)
         return result
 
@@ -1076,8 +1094,13 @@ class Spectra:
 
     def get_tau(self, elem, ion, line, number=-1, force_recompute=False):
         """Get the optical depth in each pixel along the sightline for a given line.
+        line may also be a sequence of lines of this species, for example (1215, 1025). The result is then a tuple with the
+        optical depth for each line, in the same order. Those which are not already stored are computed together, reading
+        the particles and evaluating the kernel only once, so this is faster than asking for each line in turn.
         If this was loaded from the savefile, the flux statistics with tau_thresh or mean_flux_desired
         may change the array returned: copy it if you want to keep it. See _take_tau."""
+        if np.ndim(line) > 0:
+            return self._get_tau_lines(elem, ion, tuple(np.asarray(line).tolist()), number, force_recompute)
         try:
             if force_recompute:
                 raise KeyError
@@ -1089,6 +1112,18 @@ class Spectra:
         if number >= 0:
             tau = tau[number, :]
         return tau
+
+    def _get_tau_lines(self, elem, ion, lines, number, force_recompute):
+        """Get a tuple with the optical depth for each of a tuple of lines. See get_tau."""
+        #Each line once, even if it was asked for twice
+        missing = tuple(ll for ll in dict.fromkeys(lines) if force_recompute or (elem, ion, ll) not in self.tau)
+        #With only one missing there is nothing to share.
+        if len(missing) == 1:
+            self.get_tau(elem, ion, missing[0], force_recompute=force_recompute)
+        elif len(missing) > 1:
+            for (ll, tau) in zip(missing, self.compute_spectra(elem, ion, missing, True)):
+                self.tau[(elem, ion, ll)] = tau
+        return tuple(self.get_tau(elem, ion, ll, number) for ll in lines)
 
     def _take_tau(self, elem, ion, line):
         """Get an array of optical depths which the caller owns and can change, like a move in C++.
@@ -1124,17 +1159,21 @@ class Spectra:
             self._really_load_array((elem, ion), self.tau_obs, "tau_obs")
             ntau = self.tau_obs[(elem, ion)]
         except KeyError:
-            #Compute tau for each line. compute_spectra is float32, so there is
-            #no point storing this in double: it is the largest array we make.
-            nlines = len(self.lines[(elem, ion)])
+            #Compute tau for each line. This is stored in single precision
+            #to save memory: it is the largest array we make.
+            lines = tuple(self.lines[(elem, ion)].keys())
+            nlines = len(lines)
             tau = np.zeros([nlines, self.NumLos, self.nbins], dtype=np.float32)
             #Maximum tau in each spectra with each line,
             #after convolving with a Gaussian for instrumental broadening.
             #Convolve one line at a time, so we never need a second copy of the whole array.
             maxtaus = np.empty([nlines, self.NumLos])
+            #Lines computed together share the kernel evaluations, but are in double precision
+            #until they are done. Some ions have many lines, so limit the memory by doing a few at a time.
+            nbatch = 8
+            for start in range(0, nlines, nbatch):
+                tau[start:start+nbatch] = self.compute_spectra(elem, ion, lines[start:start+nbatch], True)
             for ll in range(nlines):
-                line = list(self.lines[(elem, ion)].keys())[ll]
-                tau[ll, :, :] = self.compute_spectra(elem, ion, line, True)
                 maxtaus[ll, :] = np.max(spec_utils.res_corr(tau[ll], self.dvbin, self.spec_res), axis=-1)
             #Array for line indices
             ntau = np.empty([self.NumLos, self.nbins], dtype=np.float32)
@@ -1164,23 +1203,10 @@ class Spectra:
             ntau = ntau[number, :]
         return ntau
 
-    def _vel_single_file(self, fn, elem, ion):
-        """Get the column density weighted interpolated velocity field for a single file"""
-        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
-        if amumass is False:
-            return np.zeros([np.shape(self.cofm)[0], self.nbins, 3], dtype=np.float32)
-        line = self.lines[("H", 1)][1215]
-        vv = np.empty([np.shape(self.cofm)[0], self.nbins, 3], dtype=np.float32)
-        phys = self.dvbin/self.velfac*self.rscale
-        for ax in (0, 1, 2):
-            #This is already the physical peculiar velocity: see get_peculiar_velocity.
-            vv[:, :, ax] = self._do_interpolation_work(pos, vel, elem_den*vel[:, ax]/phys, temp, hh, amumass, line, False)
-        return vv
-
     def _get_mass_weight_quantity(self, func, elem, ion):
         """
         Helper function to get a mass weighted quantity, which reduces code duplication.
-        func should be something like _vel_single_file above (for velocity)
+        func should be something like _temp_single_file below (for temperature)
         and have the signature func(file, elem, ion)
         """
         nsegments = self._get_n_interp_segments()
@@ -1196,12 +1222,7 @@ class Spectra:
         result = self._sum_over_ranks(result)
         den = self.get_density(elem, ion)
         den[np.where(den == 0.)] = 1
-        try:
-            result /= den
-        except ValueError:
-            #Broadcasting can't handle velocity as it is 3d/1d
-            for ax in range(3):
-                result[:, :, ax] /= den
+        result /= den
         return result
 
     def get_velocity(self, elem, ion):
@@ -1211,7 +1232,9 @@ class Spectra:
             self._really_load_array((elem, ion), self.velocity, "velocity")
             return self.velocity[(elem, ion)]
         except KeyError:
-            velocity = self._get_mass_weight_quantity(self._vel_single_file, elem, ion)
+            #This finds every component, and the column density to weight by, in a single pass.
+            (colden, velocity, _) = self._compute_colden_velocity_temp(elem, ion)
+            self.colden.setdefault((elem, ion), colden)
             self.velocity[(elem, ion)] = velocity
             return velocity
 
@@ -1219,7 +1242,7 @@ class Spectra:
         """Get the density weighted interpolated temperature field for a single file"""
         (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
         if amumass is False:
-            return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
+            return np.zeros([np.shape(self.cofm)[0], self.nbins])
         line = self.lines[("H", 1)][1215]
         phys = self.dvbin/self.velfac*self.rscale
         temp = self._do_interpolation_work(pos, vel, elem_den*temp/phys, temp, hh, amumass, line, False)
@@ -1236,13 +1259,58 @@ class Spectra:
             self.temp[(elem, ion)] = temp
             return temp
 
+    def get_colden_velocity_temp(self, elem, ion):
+        """Get the column density, and the column density weighted velocity and temperature, in each pixel for a given species.
+        Returns a tuple of the same arrays as (get_col_density(elem, ion), get_velocity(elem, ion), get_temp(elem, ion)).
+        They are also stored, so later calls to those functions, and save_file, will use them.
+        This is faster than calling those functions in turn: the particles are read, and those
+        near each sightline found, only once.
+        """
+        funcs = (self.get_col_density, self.get_velocity, self.get_temp)
+        stores = (self.colden, self.velocity, self.temp)
+        missing = [store for store in stores if (elem, ion) not in store]
+        #With at most one missing there is nothing to share.
+        if len(missing) > 1:
+            for (store, result) in zip(stores, self._compute_colden_velocity_temp(elem, ion)):
+                #Keep anything we already had
+                store.setdefault((elem, ion), result)
+        return tuple(func(elem, ion) for func in funcs)
+
+    def _compute_colden_velocity_temp(self, elem, ion):
+        """Compute the column density, and the column density weighted velocity and temperature, reading the snapshot once."""
+        (colden, velocity, temp) = self._colden_vel_temp_single_file(0, elem, ion)
+        for nn in range(1, self._get_n_interp_segments()):
+            (tcolden, tvelocity, ttemp) = self._colden_vel_temp_single_file(nn, elem, ion)
+            colden += tcolden
+            velocity += tvelocity
+            temp += ttemp
+            del tcolden, tvelocity, ttemp
+        (colden, velocity, temp) = [self._sum_over_ranks(arr) for arr in (colden, velocity, temp)]
+        #Pixels with no column density have zero velocity and temperature
+        norm = np.where(colden == 0, 1, colden)
+        velocity /= norm[:, :, np.newaxis]
+        temp /= norm
+        return (colden, velocity, temp)
+
+    def _colden_vel_temp_single_file(self, fn, elem, ion):
+        """Get the column density, and the column density multiplied by the velocity and by the temperature, for a single file"""
+        (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(fn, elem, ion, True)
+        shape = (np.shape(self.cofm)[0], self.nbins)
+        if amumass is False:
+            return (np.zeros(shape), np.zeros(shape + (3,)), np.zeros(shape))
+        #The line is not used for column densities
+        line = self.lines[("H", 1)][1215]
+        result = self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, False, weighted=True)
+        #Copy, so that we do not keep the whole array.
+        return (result[:, :, 0].copy(), result[:, :, 1:4].copy(), result[:, :, 4].copy())
+
     def _densweightdens(self, fn, elem, ion):
         """Get the density weighted interpolated density field for a single file"""
         #The species density must be on the same particles as the ionic density,
         #so ask for both from a single read.
         (pos, vel, elem_den, temp, hh, amumass, species_den) = self._read_interp_data(fn, elem, ion, True, get_species_den=True)
         if amumass is False:
-            return np.zeros([np.shape(self.cofm)[0], self.nbins], dtype=np.float32)
+            return np.zeros([np.shape(self.cofm)[0], self.nbins])
         line = self.lines[("H", 1)][1215]
         phys = self.dvbin/self.velfac*self.rscale
         dens = self._do_interpolation_work(pos, vel, (elem_den/phys)*(species_den/self.rscale), temp, hh, amumass, line, False)

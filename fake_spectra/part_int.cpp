@@ -23,9 +23,11 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
         nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
     else
         nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
-    const long long nlines = nearby_array.nlines();
+    //Distance between the spectra of different atomic lines
+    const long long stride = (long long) nlos*nbins;
+    const long long nsight = nearby_array.nlines();
     #pragma omp parallel for
-    for(long long i = 0; i < nlines; ++i)
+    for(long long i = 0; i < nsight; ++i)
     {
         std::vector<double> arr2;
         if(kernel == VORONOI_MESH) arr2 = sort_los_table.assign_cells(i, nearby_array, Pos);
@@ -43,9 +45,9 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
           const double ppos = Pos[3*ipart+axis-1];
           const double pvel = Vel[3*ipart+axis-1];
           if(kernel == VORONOI_MESH)
-              add_tau_particle(tau_loc, nbins, arr2[2*ind], Dens[ipart], ppos, pvel, temp[ipart], arr2[2*ind+1]);
+              add_tau_particle(tau_loc, stride, nbins, arr2[2*ind], Dens[ipart], ppos, pvel, temp[ipart], arr2[2*ind+1]);
           else
-              add_tau_particle(tau_loc, nbins, dr2, Dens[ipart], ppos, pvel, temp[ipart], h[ipart]);
+              add_tau_particle(tau_loc, stride, nbins, dr2, Dens[ipart], ppos, pvel, temp[ipart], h[ipart]);
         }  /*Loop over list of particles near LOS*/
     } /* Loop over LOS*/
     return;
@@ -53,19 +55,30 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
 
 void ParticleInterp::compute_colden(double colden[], const double Pos[], const double Dens[], const double h[], const long long npart)
 {
+    interpolate_colden(colden, false, Pos, NULL, Dens, NULL, h, npart);
+}
+
+void ParticleInterp::compute_weighted_colden(double weighted[], const double Pos[], const double Vel[], const double Dens[], const double temp[], const double h[], const long long npart)
+{
+    interpolate_colden(weighted, true, Pos, Vel, Dens, temp, h, npart);
+}
+
+void ParticleInterp::interpolate_colden(double colden[], const bool weighted, const double Pos[], const double Vel[], const double Dens[], const double temp[], const double h[], const long long npart)
+{
+    const int nfields = weighted ? NWEIGHTED : 1;
     NearParticles nearby_array;
     if(kernel == VORONOI_MESH)
         nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
     else
         nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
-    const long long nlines = nearby_array.nlines();
+    const long long nsight = nearby_array.nlines();
     #pragma omp parallel for
-    for(long long i = 0; i < nlines; ++i)
+    for(long long i = 0; i < nsight; ++i)
     {
         std::vector<double> arr2;
         if(kernel == VORONOI_MESH) arr2 = sort_los_table.assign_cells(i, nearby_array, Pos);
         const int axis = sort_los_table.get_axis(i);
-        double * colden_loc = &colden[i*nbins];
+        double * colden_loc = &colden[i*nbins*nfields];
         //List of particles near this los
         //Loop over them
         const long long first = nearby_array.offsets[i];
@@ -76,11 +89,17 @@ void ParticleInterp::compute_colden(double colden[], const double Pos[], const d
           const double dr2 = nearby_array.dr2[first+ind];
           //Particle position parallel to axis
           const double ppos = Pos[3*ipart+axis-1];
-          //Don't need temp if no tau
+          double dens[NWEIGHTED] = {Dens[ipart]};
+          //Vel and temp may not exist if we only want the column density
+          if(weighted) {
+              for(int k = 0; k < 3; k++)
+                  dens[1+k] = Dens[ipart]*Vel[3*ipart+k];
+              dens[4] = Dens[ipart]*temp[ipart];
+          }
           if(kernel == VORONOI_MESH)
-              add_colden_particle(colden_loc, nbins, arr2[2*ind], Dens[ipart], ppos, arr2[2*ind+1]);
+              add_colden_particle(colden_loc, nbins, arr2[2*ind], dens, nfields, ppos, arr2[2*ind+1]);
           else
-              add_colden_particle(colden_loc, nbins, dr2, Dens[ipart], ppos, h[ipart]);
+              add_colden_particle(colden_loc, nbins, dr2, dens, nfields, ppos, h[ipart]);
         }  /*Loop over list of particles near LOS*/
     } /* Loop over LOS*/
     return;

@@ -161,3 +161,26 @@ def testInterpParallel():
         gasprop.pool = pool
         parallel = gasprop._eval_interp(gasprop.lh0coef, randd, randi)
     assert np.all(serial == parallel)
+
+def testInterpPrecision(monkeypatch):
+    """Check that the neutral fraction and temperature are found in double precision."""
+    build = ratenetworkspectra.RateNetworkGas.build_interp
+    #A small table is quick to make, and this does not depend on its accuracy
+    monkeypatch.setattr(ratenetworkspectra.RateNetworkGas, "build_interp",
+                        lambda self, dlim, elim, tsz, dsz: build(self, dlim, elim, tsz=20, dsz=20))
+    rng = np.random.default_rng(6)
+    data = {"Density": 10**rng.uniform(-8, -6, 100), "InternalEnergy": 10**rng.uniform(2, 4, 100)}
+    class FakeSnap:
+        """Just enough of a snapshot"""
+        def get_data(self, _, name, segment):
+            """Get a data array"""
+            _ = segment
+            return np.array(data[name])
+    gasprop = ratenetworkspectra.RateNetworkGas(3, FakeSnap(), sf_neutral=False)
+    units = gasprop.units
+    density = data["Density"]*(units.UnitDensity_in_cgs*gasprop.hubble**2/units.protonmass*4**3)
+    np.testing.assert_allclose(gasprop.get_code_rhoH(0, 0), density, rtol=1e-14)
+    ienergy = data["InternalEnergy"]*units.UnitInternalEnergy_in_cgs/1e10
+    for (coef, func) in ((gasprop.lh0coef, gasprop.get_reproc_HI), (gasprop.tempcoef, gasprop.get_temp)):
+        expected = np.exp(gasprop._eval_interp(coef, np.log(density), np.log(ienergy)))
+        np.testing.assert_allclose(func(0, 0), expected, rtol=1e-12)
