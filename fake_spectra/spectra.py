@@ -160,10 +160,10 @@ class Spectra:
         self.minwidth = 500.
         #Stopping criterion for optical depth: if a particle is adding less
         #than this to a pixel, stop the integration.
-        #For metal lines a value 10^6 times smaller than this is used: see _do_interpolation_work.
+        #For metal lines a value 10^5 times smaller than this is used: see _do_interpolation_work.
         #For hydrogen this only affects the thermal core of the line, as the damping wings are added
         #to the finished spectrum: see _add_damping_wings.
-        self.tautail = 1e-7
+        self.tautail = 1e-8
         try:
             self.snapshot_set = absn.AbstractSnapshotFactory(num, base, comm=self.comm)
             #Set up the kernel
@@ -896,7 +896,7 @@ class Spectra:
         # Metal lines can be very weak, and a particle whose peak optical depth is below tautail affects only 2 pixels.
         tautail = self.tautail
         if amumass > 4.5:
-            tautail /= 1e6
+            tautail /= 1e5
         mode = 2 if weighted else get_tau*1
         args = (mode, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, lambda_X, gamma_X, fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
         #With the voronoi kernel every rank has every cell near a sightline (see _read_voronoi_data), so the ranks

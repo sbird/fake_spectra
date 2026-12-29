@@ -695,7 +695,7 @@ def fake_spectra_object(splits, kernel):
     #The snapshot returns physical units, so the results should not depend on atime.
     (spec.rscale, spec.velfac, spec.atime, spec.box, spec.nbins) = (1., 1., 0.25, 100., splits[-1])
     spec.dvbin = spec.box/spec.nbins
-    (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-7, False)
+    (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-8, False)
     (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))
     (spec.MPI, spec.rank, spec.units) = (None, 0, unitsystem.UnitSystem())
     (spec.colden, spec.velocity, spec.temp, spec.dens_weight_dens) = ({}, {}, {}, {})
