@@ -148,11 +148,14 @@ template<class F> static NearParticles gather_particles(const long long npart, c
 }
 
 /*This function takes a particle list and returns, for each line, the list of
- * particles near it: near is defined as dx^2+dy^2 < h^2.*/
-NearParticles IndexTable::get_near_particles(const double pos[], const double hh[], const long long npart)
+ * particles near it: near is defined as dx^2+dy^2 < h^2.
+ * Particles with zero density add nothing to a spectrum, so are skipped if we are given the density.*/
+NearParticles IndexTable::get_near_particles(const double pos[], const double hh[], const long long npart, const double dens[])
 {
     //Most particles reaching here are near one line, so npart is about the right size.
     return gather_particles(npart, NumLos, npart, [&](const long long i, NearBuffer& buf){
+            if(dens && dens[i] == 0)
+                return;
             for_each_near_line(&(pos[3*i]), hh[i], [&](const int iproc, const double dr2){
                     buf.add(i, iproc, dr2);
                 });

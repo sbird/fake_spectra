@@ -22,7 +22,7 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
     if(kernel == VORONOI_MESH)
         nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
     else
-        nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
+        nearby_array = sort_los_table.get_near_particles(Pos, h, npart, Dens);
     //Distance between the spectra of different atomic lines
     const long long stride = (long long) nlos*nbins;
     const long long nsight = nearby_array.nlines();
@@ -42,7 +42,8 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
         {
           const long long ipart = nearby_array.part[first+ind];
           //Often most particles contain none of a metal, and finding their zero absorption is slow.
-          //Skip them only here: with the voronoi kernel they still own part of the sightline, found by assign_cells.
+          //For SPH get_near_particles already left them out. With the voronoi kernel they still own
+          //part of the sightline, found by assign_cells, so skip them only here.
           if(Dens[ipart] == 0)
               continue;
           const double dr2 = nearby_array.dr2[first+ind];
@@ -75,7 +76,7 @@ void ParticleInterp::interpolate_colden(double colden[], const bool weighted, co
     if(kernel == VORONOI_MESH)
         nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
     else
-        nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
+        nearby_array = sort_los_table.get_near_particles(Pos, h, npart, Dens);
     const long long nsight = nearby_array.nlines();
     //Particles in a file are often clustered in space, so the work per line is very uneven: do not use a static schedule.
     #pragma omp parallel for schedule(dynamic, 16)

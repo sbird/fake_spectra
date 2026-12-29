@@ -3,6 +3,7 @@
 
 #include <vector>
 #include <cmath>
+#include <cstddef>
 
 /* The particles near each sightline, stored compressed: the entries for
  * line i are the range [offsets[i], offsets[i+1]) of part and dr2, in
@@ -189,8 +190,9 @@ class IndexTable
 public:
   IndexTable(const double cofm[], const int axis[], const int NumLos_i, const double box);
 
-  //Find the particles near each line.
-  NearParticles get_near_particles(const double pos[], const double hh[], const long long npart);
+  //Find the particles near each line. If dens is not NULL, particles with zero density are left out.
+  //Do not use dens to build a Voronoi mesh: empty cells still take up space.
+  NearParticles get_near_particles(const double pos[], const double hh[], const long long npart, const double dens[]=NULL);
   //Find the particles whose Voronoi cells may contain part of each line. These can be further from it than hh.
   //For each line the particles are not in any particular order.
   //Throws std::invalid_argument if a line has no particles within hh.

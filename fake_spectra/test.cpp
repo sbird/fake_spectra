@@ -485,6 +485,26 @@ BOOST_AUTO_TEST_CASE(check_near_cells)
     BOOST_CHECK_THROW(tab.get_near_cells(NULL, NULL, 0), std::invalid_argument);
 }
 
+/*Particles with zero density are left out only if we pass the density, and the rest keep their order.*/
+BOOST_AUTO_TEST_CASE(check_near_particles_density)
+{
+    const double cofm[6] = {50, 50, 50, 20, 20, 20};
+    const int axis[2] = {1, 3};
+    const double pos[12] = {10, 50, 51,  20, 50, 49,  30, 51, 50,  21, 20, 70};
+    const double hh[4] = {5, 5, 5, 5};
+    const double dens[4] = {1, 0, 2, 0};
+    IndexTable tab(cofm, axis, 2, 100);
+    const NearParticles all = tab.get_near_particles(pos, hh, 4);
+    BOOST_CHECK_EQUAL(all.size(0), 3);
+    BOOST_CHECK_EQUAL(all.size(1), 1);
+    const NearParticles some = tab.get_near_particles(pos, hh, 4, dens);
+    BOOST_REQUIRE_EQUAL(some.size(0), 2);
+    BOOST_CHECK_EQUAL(some.size(1), 0);
+    BOOST_CHECK_EQUAL(some.part[0], 0);
+    BOOST_CHECK_EQUAL(some.part[1], 2);
+    BOOST_CHECK_EQUAL(some.dr2[1], all.dr2[2]);
+}
+
 BOOST_AUTO_TEST_CASE(check_erfc)
 {
     //Mostly between the table points
