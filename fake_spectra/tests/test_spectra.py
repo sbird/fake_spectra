@@ -225,7 +225,7 @@ from fake_spectra._spectra_priv import _Particle_Interpolate
 if %s:
     #Use OpenMP first, as when making spectra.
     (pos, ones) = (np.random.random((1000, 3)), np.ones(1000))
-    _Particle_Interpolate(0, 10, 0, 1., 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, pos, ones, ones, 0.1*ones, np.ones(100, dtype=np.int32), np.random.random((100, 3)))
+    _Particle_Interpolate(0, 10, 0, 1., 1., 1., 1e-5, 0.4, 1., 1e-7, pos, pos, ones, ones, 0.1*ones, np.ones(100, dtype=np.int32), np.random.random((100, 3)))
     multiprocessing.set_start_method("%s", force=True)
     taus = np.load(%r)["arr_0"][:2]
     print("found", np.size(voigtfit.get_voigt_systems(taus, 5.01, elem="C", ion=4, line=1548)))
@@ -785,8 +785,7 @@ def test_colden_velocity_temp_stored(stored):
     for (res, exp) in zip(result, expected):
         np.testing.assert_allclose(res, exp, rtol=1e-5)
 
-#The Voigt function uses a different method above VOIGT_AMAX. For HI the first temperature is hot enough that no line reaches this,
-#the second only Lyman alpha, and the third every line here.
+#At the lowest temperature the lines are narrower than the pixels.
 @pytest.mark.parametrize("temp", [1e4, 1.5e3, 1.])
 @pytest.mark.parametrize("kernel", [0, 1, 2, 3])
 @pytest.mark.parametrize("species,lines", [(("H", 1), (1025, 1215, 972)), (("H", -1), (1215, 1025)), (("C", 4), (1548, 1550))])
@@ -932,12 +931,16 @@ def test_hydrogen_wings(kernel, nbins):
             continue
         btherm = np.sqrt(2*1.3806504e-16*1e4/(spec.lines.get_mass("H")*1.67262178e-24))/1e5
         aa = line.gamma_X*line.lambda_X*1e-13/(4*np.pi)/btherm
-        vel = (np.arange(nbins)+0.5)*spec.dvbin - data["Position"][0, 0]
-        nimage = 2000
+        #Average over points in each pixel
+        nsub = 10
+        vel = (np.arange(nbins*nsub)+0.5)*spec.dvbin/nsub - data["Position"][0, 0]
+        nimage = 200
         images = np.arange(-nimage, nimage+1)*spec.box
         voigt = np.sum(wofz((vel[:, np.newaxis] - images)/btherm + 1j*aa).real, axis=1)
         #Images further away than this, where the profile is a/(sqrt(pi) u^2)
         voigt += 2*aa/np.sqrt(np.pi)*(btherm/spec.box)**2/(nimage+0.5)
+        voigt = np.mean(voigt.reshape(nbins, nsub), axis=1)
+        vel = np.mean(vel.reshape(nbins, nsub), axis=1)
         expected = voigt*np.sum(tau)/np.sum(voigt)
         assert np.min(expected) > 1e-3
         #Mostly the finite width of the kernel in the core
@@ -948,25 +951,35 @@ def test_hydrogen_wings(kernel, nbins):
         assert np.max(gauss[far]) < 1e-3*np.min(expected)
 
 def test_hydrogen_wings_segments():
-    """Check the wings do not depend on how the snapshot is divided, and that no particle adds its own."""
+    """Check the wings do not depend on how the snapshot is divided."""
     (one, many) = [fake_spectra_object(splits, 0) for splits in ([0, 10], [0, 3, 3, 7, 10])]
     for spec in (one, many):
         (spec.nbins, spec.dvbin) = (200, spec.box/200)
         spec.snapshot_set.data["Density"] *= 1e15
     for species in (("H", 1, 1215), ("C", 4, 1548)):
         np.testing.assert_allclose(one.compute_spectra(*species, True), many.compute_spectra(*species, True), rtol=1e-10)
-    gammas = []
-    interp = one._do_interpolation_work
-    def record(*args, **kwargs):
-        gammas.append(args[6].gamma_X)
-        return interp(*args, **kwargs)
-    one._do_interpolation_work = record
-    one.compute_spectra("H", 1, 1215, True)
-    one.compute_spectra("C", 4, 1548, True)
-    assert gammas == [0, 0]
-    #The table of lines should not change
-    assert one.lines[("H", 1)][1215].gamma_X > 0
-    assert one.lines[("C", 4)][1548].gamma_X > 0
+
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+@pytest.mark.parametrize("species", [("H", 1, 1215), ("Fe", 2, 2382)])
+def test_exact_pixel_average(kernel, species):
+    """Check that the optical depth in a wide pixel is exactly the mean of narrow pixels, with no damping wings."""
+    spec = fake_spectra_object([0, 10], kernel)
+    spec.turn_off_selfshield = True
+    #Much wider than the line, as each particle only absorbs within half a box
+    spec.box = 1000.
+    data = spec.snapshot_set.data
+    data["GFM_Metals"][:, spec.species.index("Fe")] = 0.1
+    data["Temperature"][:] = 1e4
+    #Strong enough that tautail is negligible
+    data["Density"][:] *= 1e17
+    #Metals are always computed with narrow pixels, so avoid this.
+    spec._tau_subpixels = lambda _: 1
+    spec.nbins = 2000
+    narrow = spec.compute_spectra(*species, True)[0]
+    for nbins in (500, 100, 40):
+        spec.nbins = nbins
+        wide = spec.compute_spectra(*species, True)[0]
+        np.testing.assert_allclose(wide, np.mean(narrow.reshape(nbins, -1), axis=1), rtol=1e-5, atol=1e-7*np.max(narrow))
 
 @pytest.mark.parametrize("species", [("He", 2, 303), ("C", 4, 1548), ("Si", 2, 1260), ("Fe", 2, 2382)])
 @pytest.mark.parametrize("nbins", [500, 101, 50])
@@ -992,7 +1005,7 @@ def test_metal_wings(species, nbins):
     btherm = np.sqrt(2*1.3806504e-16*1e4/(spec.lines.get_mass(elem)*1.67262178e-24))/1e5
     aa = line.gamma_X*line.lambda_X*1e-13/(4*np.pi)/btherm
     #Average over points in each pixel
-    nsub = int(np.ceil(20*spec.dvbin))
+    nsub = int(np.ceil(40*spec.dvbin))
     vel = (np.arange(nbins*nsub)+0.5)*spec.dvbin/nsub - 203.3
     nimage = 100
     images = np.arange(-nimage, nimage+1)*spec.box
@@ -1000,8 +1013,7 @@ def test_metal_wings(species, nbins):
     #Images further away than this, where the profile is a/(sqrt(pi) u^2)
     voigt += 2*aa/np.sqrt(np.pi)*(btherm/spec.box)**2/(nimage+0.5)
     voigt = np.mean(voigt.reshape(nbins, nsub), axis=1)
-    #The error is largest on the steep edge of the core. Helium is computed with wider pixels.
-    np.testing.assert_allclose(tau, voigt*np.sum(tau)/np.sum(voigt), rtol=3e-2 if elem == "He" else 2e-2)
+    np.testing.assert_allclose(tau, voigt*np.sum(tau)/np.sum(voigt), rtol=4e-3)
     #Averaging and adding the wings should not change the total absorption
     spec.turn_off_selfshield = True
     np.testing.assert_allclose(np.sum(tau), np.sum(spec.compute_spectra(elem, ion, ll, True)), rtol=1e-10)

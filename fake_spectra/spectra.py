@@ -713,11 +713,6 @@ class Spectra:
         nbins = self.nbins
         if get_tau:
             nbins *= self._tau_subpixels(elem)
-            #Only the thermal broadening is done for each particle: compute_spectra adds the wings.
-            if isinstance(line, list):
-                line = [line_data.Line(ll1.lambda_X, ll1.fosc_X, 0.) for ll1 in line]
-            else:
-                line = line_data.Line(line.lambda_X, line.fosc_X, 0.)
         (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
         if amumass is False:
             shape = (np.shape(self.cofm)[0], nbins)
@@ -728,9 +723,8 @@ class Spectra:
 
     def _tau_subpixels(self, elem):
         """Number of pixels to divide each pixel of the spectrum into while computing the optical depth.
-        The damping wings are only correct if the pixels resolve the thermal broadening, and the mean optical
-        depth in the pixel is also more accurate. This costs little, because the interpolation samples
-        wide pixels several times anyway.
+        The interpolation integrates the thermal broadening exactly over pixels of any width,
+        but the damping wings are only correct if the pixels resolve it.
         The thermal broadening is b = 0.13 sqrt(T/Z) km/s, so at 2500 K about 0.9 for iron and 3 for helium.
         Hydrogen is broader still, so uses the pixels of the spectrum."""
         if elem == "H":
@@ -891,17 +885,16 @@ class Spectra:
         the column density multiplied by (1, vx, vy, vz, temp). The kernel is evaluated once for all of them.
         If line is a list of lines, get_tau must be True and the result has an extra leading axis with
         the optical depth for each line. Again the kernel is evaluated once for all of them.
+        The optical depth has only thermal broadening: see _finish_tau for the damping wings.
         nbins is the number of pixels, by default self.nbins."""
         if nbins is None:
             nbins = self.nbins
         #Factor of 10^-8 converts line width (lambda_X) from Angstrom to cm
         multiple = isinstance(line, list)
         if multiple:
-            (lambda_X, gamma_X, fosc_X) = np.array([(ll.lambda_X*1e-8, ll.gamma_X, ll.fosc_X) for ll in line]).T
+            (lambda_X, fosc_X) = np.array([(ll.lambda_X*1e-8, ll.fosc_X) for ll in line]).T
         else:
-            (lambda_X, gamma_X, fosc_X) = (line.lambda_X*1e-8, line.gamma_X, line.fosc_X)
-        if self.turn_off_selfshield:
-            gamma_X = 0*gamma_X
+            (lambda_X, fosc_X) = (line.lambda_X*1e-8, line.fosc_X)
         #The interpolation works in double precision throughout and takes its
         #particle data that way. A double precision snapshot, which is what a
         #modern simulation writes, is already double here and this is free;
@@ -917,7 +910,7 @@ class Spectra:
         if amumass > 4.5:
             tautail /= 1e5
         mode = 2 if weighted else get_tau*1
-        args = (mode, nbins, self.kernel_int, self.box, self.velfac, self.atime, lambda_X, gamma_X, fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
+        args = (mode, nbins, self.kernel_int, self.box, self.velfac, self.atime, lambda_X, fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
         #With the voronoi kernel every rank has every cell near a sightline (see _read_voronoi_data), so the ranks
         #share out the sightlines instead. Each does its own and leaves the rest zero for _sum_over_ranks to fill in.
         if self.kernel_int != 2 or self._mpi_size() == 1:

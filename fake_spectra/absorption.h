@@ -21,12 +21,11 @@ class LineAbsorption
          * Should be  atime /h100 * Hz/1e3 (Hz in km/s/Mpc)
          * boxsize: Size of the box in comoving kpc/h
          * lambda: wavelength in cm
-         * gamma: transition rate in 1/s
          * fosc: oscillation fraction
          * */
-        LineAbsorption(const double lambda, const double gamma, const double fosc, const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail);
-        /* As above, but for nlines lines of the same species: lambda, gamma and fosc are arrays of this length.*/
-        LineAbsorption(const int nlines, const double lambda[], const double gamma[], const double fosc[], const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail);
+        LineAbsorption(const double lambda, const double fosc, const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail);
+        /* As above, but for nlines lines of the same species: lambda and fosc are arrays of this length.*/
+        LineAbsorption(const int nlines, const double lambda[], const double fosc[], const double amumass, const double velfac_i, const double boxsize, const int kernel_i, const double tautail);
 
         /* Add the absorption from a particle to the spectrum in the array
          * tau, or the density from the particle to the array colden,
@@ -47,6 +46,7 @@ class LineAbsorption
          * ppos: particle distance from box edge parallel to spectrum (comoving kpc/h)
          * pvel: particle velocity parallel to spectrum (physical km/s) (not needed for colden)
          * temp: particle temperature (K) (not needed for colden)
+         * The optical depth includes only thermal broadening, not the damping wings.
          * smooth: particle smoothing length, where the kernel reaches zero (comoving kpc/h)
          */
         void add_colden_particle(double * colden, const int nbins, const double dr2, const double dens, const double ppos, const double smooth);
@@ -69,9 +69,6 @@ class LineAbsorption
         std::vector<double> sigma_a;
         /* Constant factor to turn sqrt(temperature) in K into velocity in km/s*/
         const double bfac;
-        /* Factor to turn b into a dimensionless Voigt profile broadening factor,
-         * giving the balance between doppler and thermal broadening in km/s, for each line. */
-        std::vector<double> voigt_fac;
         const double velfac, vbox;
         const kern_frac_func kern_frac;
         const int kernel;

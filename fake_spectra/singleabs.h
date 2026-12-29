@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cassert>
 #include "Faddeeva.h"
+#include "fasterfc.h"
 #include "fastvoigt.h"
 
 /* Number of intervals used to integrate the SPH kernel for the column density,
@@ -106,18 +107,20 @@ class SingleAbsorber
          * This is:
          *
          * tau = int_{bin} dv' int_{sph kernel support} dv n(v) Phi(v-v')
-         * where n is the local density and Phi is the broadening function.
+         * where n is the local density and Phi is the thermal broadening function, exp(-(v/btherm)^2).
+         * There are no damping wings: these are added to the finished spectrum by spectra.py.
+         *
+         * The integral over the particle is a sum over sample points, found in the constructor.
+         * The integral over the bin is exact, so the bins can be any width.
          *
          * Arguments:
          * btherm: thermal b parameter: sqrt(2kT/m)
-         * vel: velocity of particle parallel to sightline
          * vdr2: impact parameter from particle center to sightline in velocity units (km/s)
          * vsmooth: smoothing length in velocity units (km/s)
-         * aa: voigt_fac/btherm the parameter for the Voigt profile
          * Check extra carefully whether m_vhigh is real.
          */
-        SingleAbsorber(double bth_i, double vdr2_i, double vsm_i, double aa_i, int kernel_i):
-            btherm(bth_i), vdr2(vdr2_i), vsmooth(vsm_i), aa(aa_i), kernel(kernel_i),
+        SingleAbsorber(double bth_i, double vdr2_i, double vsm_i, int kernel_i):
+            btherm(bth_i), vdr2(vdr2_i), vsmooth(vsm_i), kernel(kernel_i),
             m_vhigh((vsmooth*vsmooth > vdr2 ? sqrt(vsmooth*vsmooth-vdr2) : 0))
             {
                 /*For the mesh, vdr2 and vsmooth are the lower and upper limits of the segment of the
@@ -157,106 +160,34 @@ class SingleAbsorber
                 }
             };
 
-        /*Find the mean optical depth in the bin, by averaging over the optical depth
-         * at different points within it. The relevant scale here is the thermal broadening, b,
-         * and we only need to sample once every delta v = b. If b > bin width, no sub-sampling is necessary.
-         *
-         * In practice b ~ 0.13 sqrt(T/Z) (where Z is the atomic mass of the species)
-         * For iron at 10^4 K this gives b ~ 2, and so 1 km/s bins are fine
-         * and no subsampling is needed (but we do it a litle just to be sure).
-         * The minimal b we should encounter is iron at T = 2000K,
-         * which gives b ~ 0.8 and 1 km/s is still probably ok, however we subsample a little anyway.
+        /*Find the optical depth integrated over all velocities beyond vedge, which should be v_edge - v_particle.
+         * dir is the direction to integrate in: 1 for towards larger velocities and -1 for smaller.
+         * The integral over a bin is the difference between its edges. To avoid
+         * cancellation, dir should point away from the particle.*/
+        double tau_beyond(const double vedge, const int dir) const
+        {
+            double total = 0;
+            const double ibtherm = dir/btherm;
+            for(int i=0; i<m_npoint; ++i)
+                total += m_weight[i]*fast_erfc((vedge - m_vv[i])*ibtherm);
+            return total*btherm/M_2_SQRTPI;
+        }
+
+        /*Find the mean optical depth in a single bin. For many neighbouring bins it is
+         * faster to call tau_beyond directly, as they share an edge.
          * Arguments:
          * vlow, vhigh: integration limits, which should be v_bin - v_particle
          */
-        double tau_kern_outer(const double vlow, const double vhigh)
+        double tau_kern_outer(const double vlow, const double vhigh) const
         {
-            return tau_kern_outer(vlow, vhigh, aa);
-        }
-
-        /*As above, but for a line with a different Voigt parameter, aa_line. Lines of the same species have
-         * the same btherm, so they can share the sample points and kernel weights found in the constructor.*/
-        double tau_kern_outer(const double vlow, const double vhigh, const double aa_line)
-        {
-            if(aa_line <= VOIGT_AMAX) {
-                const VoigtTerms terms = tau_kern_terms(vlow, vhigh);
-                return terms.gauss + aa_line*terms.h1;
-            }
-            //Only the first entry is used
-            return bin_average(vlow, vhigh, [aa_line](const double uu) { return VoigtTerms{profile(uu, aa_line), 0}; }).gauss;
-        }
-
-        /*The two terms of the mean optical depth in the bin, which is gauss + aa * h1 for any aa <= VOIGT_AMAX.
-         * These are the same for every line of a species, so need only be found once.*/
-        VoigtTerms tau_kern_terms(const double vlow, const double vhigh)
-        {
-            return bin_average(vlow, vhigh, fast_voigt_terms);
+            const int dir = vlow + vhigh > 0 ? 1 : -1;
+            return dir*(tau_beyond(vlow, dir) - tau_beyond(vhigh, dir))/(vhigh - vlow);
         }
 
     private:
-        /*Does the average over the bin described above tau_kern_outer. func(u) is the broadening function.*/
-        template <typename Func> inline VoigtTerms bin_average(const double vlow, const double vhigh, const Func& func)
-        {
-            assert(vhigh >= vlow);
-            //If the bin width is less than half
-            //the thermal broadening scale,
-            //no need to subsample
-            if ((vhigh - vlow) < btherm/2.)
-            {
-              return tau_kern_inner((vhigh+vlow)/2., func);
-            }
-            const int npoints = 2*ceil((vhigh - vlow)/(btherm/2.)/2)+1.;
-            const VoigtTerms first = tau_kern_inner(vlow, func);
-            const VoigtTerms last = tau_kern_inner(vhigh, func);
-            VoigtTerms total = {(first.gauss + last.gauss)/2., (first.h1 + last.h1)/2.};
-            const double deltav=(vhigh-vlow)/(npoints-1);
-            for(int i=1; i< npoints-1; ++i)
-            {
-                const double vv = i*deltav+vlow;
-                const VoigtTerms inner = tau_kern_inner(vv, func);
-                total.gauss += inner.gauss;
-                total.h1 += inner.h1;
-            }
-            return {total.gauss/(npoints-1), total.h1/(npoints-1)};
-        }
-
-        /* This gives us the optical depth at velocity vouter, from a convolution of the density and
-         * broadening function.
-         * This is:
-         *
-         * tau(v') = int_{sph kernel support} dv n(v) Phi(v-v')
-         * where n is the local density and Phi is the broadening function.
-         *
-         * (Strictly speaking internally we use v'' = v - v_part and v''' = v' - v_part)
-         * Arguments:
-         * vdr2: impact parameter from particle center to sightline in velocity units (km/s)
-         * vouter: velocity value for the outer integral. This should be v_bin - v_particle.
-         * btherm: thermal b parameter: sqrt(2kT/m)
-         * vsmooth: smoothing length in velocity units (km/s)
-         * func: the broadening function, as a function of (v - v')/btherm
-         */
-        template <typename Func> inline VoigtTerms tau_kern_inner(const double vouter, const Func& func)
-        {
-            //The sample points over the kernel support and their weights (which
-            //include the integration measure) are precomputed in the constructor:
-            //only the broadening function depends on the bin.
-            double gauss = 0, h1 = 0;
-            const double ibtherm = 1./btherm;
-            for(int i=0; i<m_npoint; ++i)
-            {
-                //The difference between this velocity bin and the particle velocity
-                const double T0 = (m_vv[i] - vouter)*ibtherm;
-                const VoigtTerms terms = func(T0);
-                gauss += m_weight[i]*terms.gauss;
-                h1 += m_weight[i]*terms.h1;
-            }
-            return {gauss, h1};
-        }
-
         const double btherm;
         const double vdr2;
         const double vsmooth;
-        const double aa;
         const int kernel;
         double m_vhigh;
         //The sample points of the inner integral, and the kernel weight there

@@ -84,7 +84,7 @@ BOOST_AUTO_TEST_CASE(check_compute_colden)
 {
     //Give it the properties of Lyman alpha, a 10 Mpc box size, and a velfac from z=3.
     double velfac = 414.50523718485636/1e3 * 0.2 / 0.71;
-    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
+    LineAbsorption test(1215.6701e-10,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
 
     double colden[TNBINS] = {0};
     std::set<int> nonzero;
@@ -505,6 +505,21 @@ BOOST_AUTO_TEST_CASE(check_profile)
     FLOATS_NEAR_TO(profile(1,1e-3),0.367965);
 }
 
+BOOST_AUTO_TEST_CASE(check_erfc)
+{
+    //Mostly between the table points
+    for(double uu = -7; uu < 5.9; uu += 0.00317) {
+        BOOST_CHECK_SMALL(fast_erfc(uu) - erfc(uu), 1e-10);
+        BOOST_CHECK_SMALL(fast_erfc(uu)/erfc(uu) - 1, 1e-7);
+    }
+    FLOATS_NEAR_TO(fast_erfc(0), 1);
+    BOOST_CHECK_EQUAL(fast_erfc(ERFC_UMAX), 0);
+    BOOST_CHECK_EQUAL(fast_erfc(1e30), 0);
+    BOOST_CHECK_EQUAL(fast_erfc(-1e30), 2);
+}
+
+//Mean optical depth in a bin narrow enough to be the value at a point
+#define TAU_AT(absorber, vv) ((absorber).tau_kern_outer((vv)-0.01, (vv)+0.01))
 BOOST_AUTO_TEST_CASE(check_single_absorber)
 {
     //Integrals evaluated numerically as usual with mathematica
@@ -513,26 +528,31 @@ BOOST_AUTO_TEST_CASE(check_single_absorber)
     //Correction from the normalisation I worked out in mathematica,
     //because the smoothing length definition changed.
     const double corr = 3/(4*M_PI);
-    //First test not offset
-    SingleAbsorber sing(bb,0,10,1.e-4, SPH_CUBIC_SPLINE);
+    //First test not offset. TAU_AT uses a narrow bin, so that this is the value at a point.
+    SingleAbsorber sing(bb,0,10, SPH_CUBIC_SPLINE);
     //Absorption at the origin
-    FLOATS_NEAR_TO(sing.tau_kern_outer(0,0),corr*78.0409);
-    FLOATS_NEAR_TO(sing.tau_kern_outer(5,5),corr*72.6216);
-    FLOATS_NEAR_TO(sing.tau_kern_outer(10,10),corr*58.5185);
-    FLOATS_NEAR_TO(sing.tau_kern_outer(20,20),corr*24.6696);
+    FLOATS_NEAR_TO(TAU_AT(sing, 0),corr*78.0495);
+    FLOATS_NEAR_TO(TAU_AT(sing, 5),corr*72.6290);
+    FLOATS_NEAR_TO(TAU_AT(sing, 10),corr*58.5230);
+    FLOATS_NEAR_TO(TAU_AT(sing, 20),corr*24.6686);
     //Try different smoothing length
-    SingleAbsorber sing2(bb,0,2,1.e-4, SPH_CUBIC_SPLINE);
-    FLOATS_NEAR_TO(sing2.tau_kern_outer(5,5),corr*14.8203);
+    SingleAbsorber sing2(bb,0,2, SPH_CUBIC_SPLINE);
+    FLOATS_NEAR_TO(TAU_AT(sing2, 5),corr*14.8218);
     //Offset from the sightline
-    SingleAbsorber sing3(bb,25,10,1.e-4, SPH_CUBIC_SPLINE);
-    FLOATS_APPROX_NEAR_TO(sing3.tau_kern_outer(0,0),corr*18.218);
-    FLOATS_APPROX_NEAR_TO(sing3.tau_kern_outer(5,5),corr*16.9436);
+    SingleAbsorber sing3(bb,25,10, SPH_CUBIC_SPLINE);
+    FLOATS_APPROX_NEAR_TO(TAU_AT(sing3, 0),corr*18.218);
+    FLOATS_APPROX_NEAR_TO(TAU_AT(sing3, 5),corr*16.9436);
     //Check integrating over a range in v
     //Carbon
     bb = 0.128557*sqrt(2e4/16);
-    SingleAbsorber sing4(bb,0,5,1.e-6, SPH_CUBIC_SPLINE);
+    SingleAbsorber sing4(bb,0,5, SPH_CUBIC_SPLINE);
     FLOATS_APPROX_NEAR_TO(sing4.tau_kern_outer(0,10),corr*16.0403);
     FLOATS_APPROX_NEAR_TO(sing4.tau_kern_outer(-5,5),corr*27.1978);
+    //A wide bin is the mean of narrow ones
+    double total = 0;
+    for(int i = 0; i < 1000; ++i)
+        total += sing4.tau_kern_outer(-5+0.03*i, -5+0.03*(i+1))/1000;
+    FLOATS_NEAR_TO(sing4.tau_kern_outer(-5,25), total);
 }
 
 BOOST_AUTO_TEST_CASE(check_absorber_ngrid)
@@ -560,18 +580,18 @@ BOOST_AUTO_TEST_CASE(check_wide_absorber)
     const double bb = 2.4;
     for(double vhigh = 1; vhigh < 200; vhigh *= 2)
     {
-        SingleAbsorber tophat(bb, 0, vhigh, 1.e-8, TOP_HAT_KERNEL);
+        SingleAbsorber tophat(bb, 0, vhigh, TOP_HAT_KERNEL);
         //The mesh kernel takes the limits of the segment, and has no normalisation
-        SingleAbsorber mesh(bb, 10, 10+2*vhigh, 1.e-8, VORONOI_MESH);
+        SingleAbsorber mesh(bb, 10, 10+2*vhigh, VORONOI_MESH);
         //A segment which starts at the edge of the box
-        SingleAbsorber edge(bb, 0, 2*vhigh, 1.e-8, VORONOI_MESH);
+        SingleAbsorber edge(bb, 0, 2*vhigh, VORONOI_MESH);
         const double peak = bb*sqrt(M_PI)*erf(vhigh/bb);
         for(double vv = 0; vv < vhigh + 3*bb; vv += 0.1*bb)
         {
             const double exact = bb*sqrt(M_PI)/2*(erf((vhigh-vv)/bb) + erf((vhigh+vv)/bb));
-            BOOST_CHECK_SMALL(tophat.tau_kern_outer(vv,vv)*4*M_PI/3 - exact, 0.0125*peak);
-            BOOST_CHECK_SMALL(mesh.tau_kern_outer(vv,vv) - exact, 0.0125*peak);
-            BOOST_CHECK_SMALL(edge.tau_kern_outer(vv,vv) - exact, 0.0125*peak);
+            BOOST_CHECK_SMALL(TAU_AT(tophat, vv)*4*M_PI/3 - exact, 0.0125*peak);
+            BOOST_CHECK_SMALL(TAU_AT(mesh, vv) - exact, 0.0125*peak);
+            BOOST_CHECK_SMALL(TAU_AT(edge, vv) - exact, 0.0125*peak);
         }
     }
 }
@@ -585,14 +605,13 @@ BOOST_AUTO_TEST_CASE(check_add_tau)
 {
     //Give it the properties of Lyman alpha, a 10 Mpc box size, and a velfac from z=3.
     double velfac = 414.50523718485636/1e3 * 0.2 / 0.71;
-    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
+    LineAbsorption test(1215.6701e-10,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
     //Since SingleAbsorber is tested above, use it in this test
     double temp = 2e4;
     double bb  = sqrt(2.0*BOLTZMANN/(PROTONMASS))/1e5*sqrt(temp/1.00794);
     double smooth = 3;
     double amp = 7.57973e-15;
-    double voigt_fac = 1215.6701e-10*6.265e8/(4.*M_PI)/1e5;
-    SingleAbsorber sing(bb,0,velfac*smooth,voigt_fac/bb, SPH_CUBIC_SPLINE);
+    SingleAbsorber sing(bb,0,velfac*smooth, SPH_CUBIC_SPLINE);
     //Conversion factor from cm to kpc/h at z=3
     double rscale = 3.085678e21*0.25/0.7;
     double tau[TNBINS] = {0};
@@ -604,10 +623,10 @@ BOOST_AUTO_TEST_CASE(check_add_tau)
     FLOATS_NEAR_TO(tau[1000],SA(1000, 5002.5,1e-3*rscale));
     //Symmetric function
     FLOATS_NEAR_TO(tau[1001],tau[999]);
-    //Check tail
-    FLOATS_NEAR_TO(tau[400],SA(400,5002.5, 1e-3*rscale));
-    FLOATS_NEAR_TO(tau[401],SA(401,5002.5, 1e-3*rscale));
-    FLOATS_NEAR_TO(tau[402],SA(402,5002.5, 1e-3*rscale));
+    //Check tail: these bins are about 60 km/s from the particle
+    FLOATS_NEAR_TO(tau[900],SA(900,5002.5, 1e-3*rscale));
+    FLOATS_NEAR_TO(tau[901],SA(901,5002.5, 1e-3*rscale));
+    FLOATS_NEAR_TO(tau[902],SA(902,5002.5, 1e-3*rscale));
     //Reset tau
     memset(tau, 0, TNBINS*sizeof(double));
     //Check peculiar vel dependence: this should just induce an offset
@@ -631,23 +650,22 @@ BOOST_AUTO_TEST_CASE(check_add_tau_lines)
 {
     const int nbins = 1000, nlines = 3;
     const double velfac = 0.1, boxsize = 10000;
-    //Lyman alpha, Lyman beta and a line much too weak to have a wing
+    //Lyman alpha, Lyman beta and a much weaker line, which stops closer to the particle
     const double lambda[nlines] = {1215.67e-8, 1025.72e-8, 1025.72e-8};
-    const double gamma[nlines] = {6.265e8, 1.897e8, 1.897e8};
     const double fosc[nlines] = {0.4164, 0.0791, 1e-6};
-    //At the lower temperatures some or all of the lines have a Voigt parameter above VOIGT_AMAX
+    //At the lowest temperature the lines are much narrower than a bin
     const double temps[3] = {1e4, 1.5e3, 1};
     const int kernels[4] = {TOP_HAT_KERNEL, SPH_CUBIC_SPLINE, VORONOI_MESH, SPH_QUINTIC_SPLINE};
     for(int kk = 0; kk < 4; ++kk) for(int tt = 0; tt < 3; ++tt)
     {
         const double dr2 = kernels[kk] == VORONOI_MESH ? 40 : 100;
         std::vector<double> together(nlines*nbins, 0.);
-        LineAbsorption all(nlines, lambda, gamma, fosc, 1., velfac, boxsize, kernels[kk], 1e-7);
+        LineAbsorption all(nlines, lambda, fosc, 1., velfac, boxsize, kernels[kk], 1e-7);
         all.add_tau_particle(&together[0], nbins, nbins, dr2, 1e12, 42., 13., temps[tt], 60.);
         for(int l = 0; l < nlines; ++l)
         {
             std::vector<double> single(nbins, 0.);
-            LineAbsorption one(lambda[l], gamma[l], fosc[l], 1., velfac, boxsize, kernels[kk], 1e-7);
+            LineAbsorption one(lambda[l], fosc[l], 1., velfac, boxsize, kernels[kk], 1e-7);
             one.add_tau_particle(&single[0], nbins, dr2, 1e12, 42., 13., temps[tt], 60.);
             BOOST_CHECK(*std::max_element(single.begin(), single.end()) > 0);
             for(int j = 0; j < nbins; ++j)
@@ -660,7 +678,7 @@ BOOST_AUTO_TEST_CASE(check_tau_colden_consistency)
 {
     //Give it the properties of Lyman alpha, a 10 Mpc box size, and a velfac from z=3.
     double velfac = 414.50523718485636/1e3 * 0.2 / 0.71;
-    LineAbsorption test(1215.6701e-10,6.265e8,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
+    LineAbsorption test(1215.6701e-10,0.416400,1.00794,velfac, 10000, SPH_CUBIC_SPLINE,1e-5);
     //Since SingleAbsorber is tested above, use it in this test
     double temp = 2e4;
     double smooth = 3;

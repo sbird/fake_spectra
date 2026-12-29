@@ -231,7 +231,7 @@ def interp_column(pos, smooth, cofm, axis):
     ind = near_lines(BOX, pos, smooth, axis, cofm)
     (pos, smooth) = (pos[ind], smooth[ind])
     ones = np.ones(len(ind))
-    colden = _Particle_Interpolate(0, 10, 0, BOX, 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, np.zeros_like(pos), ones, ones, smooth, axis, cofm)
+    colden = _Particle_Interpolate(0, 10, 0, BOX, 1., 1., 1e-5, 0.4, 1., 1e-7, pos, np.zeros_like(pos), ones, ones, smooth, axis, cofm)
     return np.sum(colden, axis=1)
 
 #The number of other sightlines sets the number of cells in the mesh: if there is only one it finds every line.
@@ -276,7 +276,7 @@ def test_sightlines_outside_box(tmp_path):
 
 def mesh_spectra(pos, dens, smooth, cofm, axis, nbins, get_tau=0):
     """Column density (or optical depth) along sightlines from the code, with the voronoi kernel"""
-    return _Particle_Interpolate(get_tau, nbins, 2, BOX, 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, np.zeros_like(pos), dens,
+    return _Particle_Interpolate(get_tau, nbins, 2, BOX, 1., 1., 1e-5, 0.4, 1., 1e-7, pos, np.zeros_like(pos), dens,
                                  np.full(len(pos), 1e4), smooth, axis, cofm)
 
 def mesh_column(pos, dens, cofm, axis, nbins, nsub):
