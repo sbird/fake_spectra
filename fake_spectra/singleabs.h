@@ -4,9 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cassert>
-#include "Faddeeva.h"
 #include "fasterfc.h"
-#include "fastvoigt.h"
 
 /* Number of intervals used to integrate the SPH kernel for the column density,
  * and the minimum number used to integrate across a particle for the optical depth.
@@ -52,26 +50,6 @@ inline double sph_quintic_kernel(const double q)
 
 
 
-
-/* Compute the Voigt profile, which is the real part of the
- * Faddeeva (complex probability) function of the variable
- * w = u + i a
- * So that F(w) = H(a,u) + i J(a,u) = exp(-w^2) erfc(-iw)
- * Arguments:
- * T0 = vdiff/btherm
- * aa: voigt_fac/btherm
- * (note btherm is sqrt(2k T / M))
- */
-inline double profile(const double uu, const double aa)
-{
-    /*For the small damping parameters we actually see, the expansion in a is
-     * accurate to a few times 1e-6 and more than ten times faster.*/
-    if (aa <= VOIGT_AMAX)
-        return fast_voigt(uu, aa);
-    std::complex<double> ww ( uu , aa);
-    std::complex<double> result = Faddeeva::w(ww);
-    return result.real();
-}
 
 /* Find the number of intervals with which to sample the particle in velocity space,
  * when convolving it with the broadening function. The samples must resolve the thermal

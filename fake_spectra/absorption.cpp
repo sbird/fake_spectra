@@ -32,8 +32,6 @@
 /*Conversion factor between internal energy and mu and temperature in K */
 #define TSCALE ((GAMMA-1.0) * PROTONMASS * ESCALE / BOLTZMANN)
 
-/*The tabulated Voigt function, built once before main().*/
-const VoigtTable voigt_table;
 /*The tabulated erfc function, built once before main().*/
 const ErfcTable erfc_table;
 
