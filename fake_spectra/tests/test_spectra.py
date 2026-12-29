@@ -697,7 +697,7 @@ def fake_spectra_object(splits, kernel):
     spec.dvbin = spec.box/spec.nbins
     (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-8, False)
     (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))
-    (spec.MPI, spec.rank, spec.units) = (None, 0, unitsystem.UnitSystem())
+    (spec.MPI, spec.rank, spec.units, spec.pool) = (None, 0, unitsystem.UnitSystem(), None)
     (spec.colden, spec.velocity, spec.temp, spec.dens_weight_dens) = ({}, {}, {}, {})
     return spec
 
@@ -1017,6 +1017,20 @@ def test_metal_wings(species, nbins):
     #Averaging and adding the wings should not change the total absorption
     spec.turn_off_selfshield = True
     np.testing.assert_allclose(np.sum(tau), np.sum(spec.compute_spectra(elem, ion, ll, True)), rtol=1e-10)
+
+@pytest.mark.parametrize("shape", [(1, 50), (700, 401), (5, 2**17+1)])
+def test_lorentzian_convolve_pool(shape):
+    """Check that convolving chunks of spectra on the thread pool gives the same answer as without it,
+    including with one chunk, an incomplete last chunk, and spectra longer than a chunk."""
+    tau = np.random.default_rng(2).uniform(size=shape)**20
+    (serial, parallel) = (np.array(tau), np.array(tau))
+    spec_utils.lorentzian_convolve(serial, 0.3)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        spec_utils.lorentzian_convolve(parallel, 0.3, pool=pool)
+    np.testing.assert_array_equal(serial, parallel)
+    #Every row was convolved once, with a kernel which conserves the total
+    kernel = np.exp(-2*np.pi*0.3*np.fft.rfftfreq(shape[1]))
+    np.testing.assert_allclose(parallel, np.fft.irfft(np.fft.rfft(tau)*kernel, n=shape[1]), atol=1e-13)
 
 def test_tau_subpixels():
     """Check that metals and helium are computed with small enough pixels, and hydrogen with those of the spectrum."""

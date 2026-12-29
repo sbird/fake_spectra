@@ -147,9 +147,9 @@ class Spectra:
         self.discarded=0
         self.npart=0
 
-        #Worker threads for the flux statistics. The numpy and scipy calls they
-        #are given release the GIL, so they do real work in parallel. Set to
-        #None to compute the flux statistics in serial instead.
+        #Worker threads for the flux statistics and the damping wings. The numpy and
+        #scipy calls they are given release the GIL, so they do real work in parallel.
+        #Set to None to not use them.
         self.pool = ThreadPoolExecutor(max_workers=spec_utils.cpu_count())
 
         self.turn_off_selfshield = turn_off_selfshield
@@ -746,7 +746,7 @@ class Spectra:
         if not self.turn_off_selfshield:
             #Half width of the Lorentzian in km/s. lambda_X is in Angstrom, so 1e-8 for cm and 1e-5 for km/s.
             width = line.gamma_X*line.lambda_X*1e-8/(4*np.pi)/1e5
-            spec_utils.lorentzian_convolve(tau, width/(self.box*self.velfac/tau.shape[1]))
+            spec_utils.lorentzian_convolve(tau, width/(self.box*self.velfac/tau.shape[1]), pool=self.pool)
         nsub = self._tau_subpixels(elem)
         if nsub == 1:
             return tau

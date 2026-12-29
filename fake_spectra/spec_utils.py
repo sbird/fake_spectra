@@ -18,7 +18,11 @@ def cpu_count():
     except AttributeError:
         return os.cpu_count() or 1
 
-def lorentzian_convolve(tau, width, nchunk=4096):
+#Number of pixels in each chunk of spectra convolved by lorentzian_convolve. Small enough that a
+#chunk stays in the cache and the temporary memory is small, large enough that each thread has enough to do.
+CONVOLVE_PIXELS = 2**17
+
+def lorentzian_convolve(tau, width, pool=None):
     """Convolve each row of tau with a periodic Lorentzian, in place.
 
     A Voigt profile is a Gaussian, whose width depends on the temperature, convolved with a Lorentzian whose
@@ -31,15 +35,28 @@ def lorentzian_convolve(tau, width, nchunk=4096):
     Arguments:
         tau - array of shape (nspectra, nbins)
         width - half width at half maximum of the Lorentzian, in pixels.
-        nchunk - number of spectra to transform at once, to limit the memory used."""
-    nbins = tau.shape[1]
+        pool - ThreadPoolExecutor to convolve the chunks of spectra with. The default of None
+               means the chunks are done one at a time, each with a parallel transform."""
+    (nspec, nbins) = tau.shape
     lorentz = np.exp(-2*np.pi*width*scipy.fft.rfftfreq(nbins))
-    for start in range(0, tau.shape[0], nchunk):
-        tauk = scipy.fft.rfft(tau[start:start+nchunk], axis=1, workers=cpu_count())
-        tauk *= lorentz
-        conv = scipy.fft.irfft(tauk, n=nbins, axis=1, workers=cpu_count(), overwrite_x=True)
-        #Roundoff from a strong absorber may make an empty pixel slightly negative
-        tau[start:start+nchunk] = np.maximum(conv, 0)
+    nchunk = max(1, CONVOLVE_PIXELS//nbins)
+    chunks = [tau[start:start+nchunk] for start in range(0, nspec, nchunk)]
+    if pool is None or len(chunks) == 1:
+        #Let the transform have the threads if we are not using them ourselves.
+        for chunk in chunks:
+            _convolve_chunk(chunk, lorentz, cpu_count())
+    else:
+        #Use list so that we wait for the chunks to finish, and see any exceptions.
+        list(pool.map(lambda chunk: _convolve_chunk(chunk, lorentz, 1), chunks))
+
+def _convolve_chunk(tau, lorentz, workers):
+    """Multiply the Fourier transform of each row of tau by lorentz, in place. Everything in
+    here releases the GIL, so chunks given to the thread pool really do run at the same time."""
+    tauk = scipy.fft.rfft(tau, axis=1, workers=workers)
+    tauk *= lorentz
+    conv = scipy.fft.irfft(tauk, n=tau.shape[1], axis=1, workers=workers, overwrite_x=True)
+    #Roundoff from a strong absorber may make an empty pixel slightly negative
+    np.maximum(conv, 0, out=tau)
 
 def res_corr(flux, dvbin, fwhm=8):
     """
