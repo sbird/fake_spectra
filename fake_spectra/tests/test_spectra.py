@@ -1021,7 +1021,7 @@ def test_metal_wings(species, nbins):
 def test_tau_subpixels():
     """Check that metals and helium are computed with small enough pixels, and hydrogen with those of the spectrum."""
     spec = fake_spectra_object([0, 10], 1)
-    for (nbins, expected) in ((1000, (1, 1, 1)), (100, (1, 1, 4)), (20, (1, 5, 20)), (10, (1, 10, 40))):
+    for (nbins, expected) in ((1000, (1, 1, 1)), (100, (1, 1, 2)), (20, (1, 5, 10)), (10, (1, 10, 20))):
         spec.nbins = nbins
         assert tuple(spec._tau_subpixels(elem) for elem in ("H", "He", "Fe")) == expected
 

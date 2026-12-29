@@ -726,10 +726,12 @@ class Spectra:
         The interpolation integrates the thermal broadening exactly over pixels of any width,
         but the damping wings are only correct if the pixels resolve it.
         The thermal broadening is b = 0.13 sqrt(T/Z) km/s, so at 2500 K about 0.9 for iron and 3 for helium.
+        For this gas 1 km/s is enough for metals too, but 0.5 km/s is much better for colder gas:
+        for iron and silicon at 100 K the error in the flux is < 0.01, instead of 0.1.
         Hydrogen is broader still, so uses the pixels of the spectrum."""
         if elem == "H":
             return 1
-        res = 1. if elem == "He" else 0.25
+        res = 1. if elem == "He" else 0.5
         return max(1, int(np.round(self.box*self.velfac/self.nbins/res)))
 
     def _finish_tau(self, tau, elem, line):
