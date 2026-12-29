@@ -972,7 +972,7 @@ def test_exact_pixel_average(kernel, species):
     data["Temperature"][:] = 1e4
     #Strong enough that tautail is negligible
     data["Density"][:] *= 1e17
-    #Metals are always computed with narrow pixels, so avoid this.
+    #Metals are computed with pixels of about 1 km/s, so avoid this.
     spec._tau_subpixels = lambda _: 1
     spec.nbins = 2000
     narrow = spec.compute_spectra(*species, True)[0]
@@ -1021,7 +1021,7 @@ def test_metal_wings(species, nbins):
 def test_tau_subpixels():
     """Check that metals and helium are computed with small enough pixels, and hydrogen with those of the spectrum."""
     spec = fake_spectra_object([0, 10], 1)
-    for (nbins, expected) in ((1000, (1, 1, 1)), (100, (1, 1, 2)), (20, (1, 5, 10)), (10, (1, 10, 20))):
+    for (nbins, expected) in ((1000, (1, 1, 1)), (100, (1, 1, 1)), (20, (1, 5, 5)), (10, (1, 10, 10))):
         spec.nbins = nbins
         assert tuple(spec._tau_subpixels(elem) for elem in ("H", "He", "Fe")) == expected
 

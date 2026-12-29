@@ -725,13 +725,19 @@ class Spectra:
         """Number of pixels to divide each pixel of the spectrum into while computing the optical depth.
         The interpolation integrates the thermal broadening exactly over pixels of any width,
         but the damping wings are only correct if the pixels resolve it.
-        The thermal broadening is b = 0.13 sqrt(T/Z) km/s, so at 2500 K about 0.9 for iron and 3 for helium.
-        For this gas 1 km/s is enough for metals too, but 0.5 km/s is much better for colder gas:
-        for iron and silicon at 100 K the error in the flux is < 0.01, instead of 0.1.
-        Hydrogen is broader still, so uses the pixels of the spectrum."""
+        The thermal broadening is b = 0.13 sqrt(T/A) km/s for atomic weight A, so at 2500 K about 0.9 for iron
+        and 3 for helium, and pixels of about 1 km/s are enough. Hydrogen is broader still, so uses the pixels of the spectrum.
+
+        Note this is not enough for strong lines of heavy elements in metal-bearing gas cooler than 2500 K. The maximum
+        error in the flux of FeII 2382 and SiII 1260 is < 0.01 at 2500 K, but 0.08 at 1000 K and 0.2 - 0.6 at 300 K and below.
+        The mean flux changes by < 0.5%, and CIV by < 0.001 even at 100 K. If your simulation has such gas, for example from
+        molecular or low temperature metal cooling, make the spectra with res = 0.5: these pixels are never wider than those of
+        the spectrum. The maximum error is then 0.005 at 1000 K, but still 0.2 at 100 K, so use a smaller res for gas this cold.
+        With res = 0.5 computing a metal line takes 2-3 times longer."""
         if elem == "H":
             return 1
-        res = 1. if elem == "He" else 0.5
+        #Width in km/s. Not enough for metal-bearing gas cooler than 2500 K: see above.
+        res = 1.
         return max(1, int(np.round(self.box*self.velfac/self.nbins/res)))
 
     def _finish_tau(self, tau, elem, line):
@@ -1055,7 +1061,8 @@ class Spectra:
         The result then has an extra leading axis, for the line.
 
         The damping wings are periodic: they include absorption from every periodic image of the box.
-        Metal lines may be narrower than a pixel, so are computed with smaller pixels and then averaged: see _tau_subpixels.
+        Metal lines may be narrower than a pixel, so if the pixels are wider than about 1 km/s they are computed with
+        smaller pixels and then averaged. This is less accurate for metal-bearing gas cooler than 2500 K: see _tau_subpixels.
         """
         #Get array sizes
         nsegments = self._get_n_interp_segments()

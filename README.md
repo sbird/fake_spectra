@@ -119,6 +119,13 @@ are only read and interpolated once. The result is a tuple with the optical dept
 (lya, lyb) = rr.get_tau("H", 1, (1215, 1025))
 ```
 
+If you are generating metal lines from gas cooler than 1000 K, set `res=0.5` for best accuracy:
+```
+spec = Spectra(5, "MySim", cofm=cofm, axis=axis, res=0.5, reload_file=True)
+```
+Lines of heavy elements such as iron and silicon are very narrow in this gas, and are not resolved by the default 1 km/s pixels.
+For even colder gas use a smaller `res`: at 100 K the flux in strong lines can still be wrong by up to 0.2 in some pixels with `res=0.5`.
+
 Thus, to generate randomly positioned Lyman-series spectra and associated HI column densities,
 one would use this script:
 
