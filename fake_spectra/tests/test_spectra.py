@@ -84,6 +84,7 @@ import sys
 import threading
 import h5py
 import numpy as np
+from scipy.special import wofz
 import pytest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -224,7 +225,7 @@ from fake_spectra._spectra_priv import _Particle_Interpolate
 if %s:
     #Use OpenMP first, as when making spectra.
     (pos, ones) = (np.random.random((1000, 3)), np.ones(1000))
-    _Particle_Interpolate(0, 10, 0, 1., 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, pos, ones, ones, 0.1*ones, np.ones(100, dtype=np.int32), np.random.random((100, 3)))
+    _Particle_Interpolate(0, 10, 0, 1., 1., 1., 1e-5, 0.4, 1., 1e-7, pos, pos, ones, ones, 0.1*ones, np.ones(100, dtype=np.int32), np.random.random((100, 3)))
     multiprocessing.set_start_method("%s", force=True)
     taus = np.load(%r)["arr_0"][:2]
     print("found", np.size(voigtfit.get_voigt_systems(taus, 5.01, elem="C", ion=4, line=1548)))
@@ -694,9 +695,9 @@ def fake_spectra_object(splits, kernel):
     #The snapshot returns physical units, so the results should not depend on atime.
     (spec.rscale, spec.velfac, spec.atime, spec.box, spec.nbins) = (1., 1., 0.25, 100., splits[-1])
     spec.dvbin = spec.box/spec.nbins
-    (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-7, False)
+    (spec.kernel_int, spec.tautail, spec.turn_off_selfshield) = (kernel, 1e-8, False)
     (spec.cofm, spec.axis) = (np.array([[50., 50., 50.]]), np.array([1], dtype=np.int32))
-    (spec.MPI, spec.rank, spec.units) = (None, 0, unitsystem.UnitSystem())
+    (spec.MPI, spec.rank, spec.units, spec.pool) = (None, 0, unitsystem.UnitSystem(), None)
     (spec.colden, spec.velocity, spec.temp, spec.dens_weight_dens) = ({}, {}, {}, {})
     return spec
 
@@ -784,8 +785,7 @@ def test_colden_velocity_temp_stored(stored):
     for (res, exp) in zip(result, expected):
         np.testing.assert_allclose(res, exp, rtol=1e-5)
 
-#The Voigt function uses a different method above VOIGT_AMAX. For HI the first temperature is hot enough that no line reaches this,
-#the second only Lyman alpha, and the third every line here.
+#At the lowest temperature the lines are narrower than the pixels.
 @pytest.mark.parametrize("temp", [1e4, 1.5e3, 1.])
 @pytest.mark.parametrize("kernel", [0, 1, 2, 3])
 @pytest.mark.parametrize("species,lines", [(("H", 1), (1025, 1215, 972)), (("H", -1), (1215, 1025)), (("C", 4), (1548, 1550))])
@@ -902,6 +902,142 @@ def test_voronoi_tau_box_edge():
     assert np.min(taus[0]) > 0
     np.testing.assert_allclose(taus[0], np.mean(taus[0]), rtol=1e-3)
     np.testing.assert_allclose(taus[1], np.mean(taus[0]), rtol=1e-3)
+
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+@pytest.mark.parametrize("nbins", [1000, 1001])
+def test_hydrogen_wings(kernel, nbins):
+    """Check the damping wings of a strong hydrogen absorber against the Voigt profile summed over periodic images."""
+    spec = fake_spectra_object([0, 1], kernel)
+    #Much wider than the thermal core
+    spec.box = 1000.
+    (spec.nbins, spec.dvbin) = (nbins, spec.box/nbins)
+    data = spec.snapshot_set.data
+    data["Velocity"][:] = 0
+    data["Temperature"][:] = 1e4
+    #One cell, which for the voronoi kernel is the whole box.
+    #Make the others much narrower than the thermal broadening.
+    if kernel != 2:
+        spec.snapshot_set.get_smooth_length = lambda _, segment: np.full(1, 0.5)
+    data["Density"][:] = 1e18
+    for ll in (1215, 1025):
+        line = spec.lines[("H", 1)][ll]
+        tau = spec.compute_spectra("H", 1, ll, True)[0]
+        #Same total absorption
+        spec.turn_off_selfshield = True
+        gauss = spec.compute_spectra("H", 1, ll, True)[0]
+        spec.turn_off_selfshield = False
+        np.testing.assert_allclose(np.sum(tau), np.sum(gauss), rtol=1e-10)
+        if kernel == 2:
+            continue
+        btherm = np.sqrt(2*1.3806504e-16*1e4/(spec.lines.get_mass("H")*1.67262178e-24))/1e5
+        aa = line.gamma_X*line.lambda_X*1e-13/(4*np.pi)/btherm
+        #Average over points in each pixel
+        nsub = 10
+        vel = (np.arange(nbins*nsub)+0.5)*spec.dvbin/nsub - data["Position"][0, 0]
+        nimage = 200
+        images = np.arange(-nimage, nimage+1)*spec.box
+        voigt = np.sum(wofz((vel[:, np.newaxis] - images)/btherm + 1j*aa).real, axis=1)
+        #Images further away than this, where the profile is a/(sqrt(pi) u^2)
+        voigt += 2*aa/np.sqrt(np.pi)*(btherm/spec.box)**2/(nimage+0.5)
+        voigt = np.mean(voigt.reshape(nbins, nsub), axis=1)
+        vel = np.mean(vel.reshape(nbins, nsub), axis=1)
+        expected = voigt*np.sum(tau)/np.sum(voigt)
+        assert np.min(expected) > 1e-3
+        #Mostly the finite width of the kernel in the core
+        np.testing.assert_allclose(tau, expected, rtol=1e-2)
+        far = np.min(np.abs(vel[:, np.newaxis] - spec.box*np.array([0, 1])), axis=1) > 8*btherm
+        assert np.any(far)
+        #Without the wings there is nothing here
+        assert np.max(gauss[far]) < 1e-3*np.min(expected)
+
+def test_hydrogen_wings_segments():
+    """Check the wings do not depend on how the snapshot is divided."""
+    (one, many) = [fake_spectra_object(splits, 0) for splits in ([0, 10], [0, 3, 3, 7, 10])]
+    for spec in (one, many):
+        (spec.nbins, spec.dvbin) = (200, spec.box/200)
+        spec.snapshot_set.data["Density"] *= 1e15
+    for species in (("H", 1, 1215), ("C", 4, 1548)):
+        np.testing.assert_allclose(one.compute_spectra(*species, True), many.compute_spectra(*species, True), rtol=1e-10)
+
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+@pytest.mark.parametrize("species", [("H", 1, 1215), ("Fe", 2, 2382)])
+def test_exact_pixel_average(kernel, species):
+    """Check that the optical depth in a wide pixel is exactly the mean of narrow pixels, with no damping wings."""
+    spec = fake_spectra_object([0, 10], kernel)
+    spec.turn_off_selfshield = True
+    #Much wider than the line, as each particle only absorbs within half a box
+    spec.box = 1000.
+    data = spec.snapshot_set.data
+    data["GFM_Metals"][:, spec.species.index("Fe")] = 0.1
+    data["Temperature"][:] = 1e4
+    #Strong enough that tautail is negligible
+    data["Density"][:] *= 1e17
+    #Metals are computed with pixels of about 1 km/s, so avoid this.
+    spec._tau_subpixels = lambda _: 1
+    spec.nbins = 2000
+    narrow = spec.compute_spectra(*species, True)[0]
+    for nbins in (500, 100, 40):
+        spec.nbins = nbins
+        wide = spec.compute_spectra(*species, True)[0]
+        np.testing.assert_allclose(wide, np.mean(narrow.reshape(nbins, -1), axis=1), rtol=1e-5, atol=1e-7*np.max(narrow))
+
+@pytest.mark.parametrize("species", [("He", 2, 303), ("C", 4, 1548), ("Si", 2, 1260), ("Fe", 2, 2382)])
+@pytest.mark.parametrize("nbins", [500, 101, 50])
+def test_metal_wings(species, nbins):
+    """Check a strong helium or metal absorber against the periodic Voigt profile averaged over each pixel,
+    including when the line is much narrower than a pixel."""
+    (elem, ion, ll) = species
+    spec = fake_spectra_object([0, 1], 1)
+    spec.box = 500.
+    (spec.nbins, spec.dvbin) = (nbins, spec.box/nbins)
+    data = spec.snapshot_set.data
+    data["Velocity"][:] = 0
+    data["Temperature"][:] = 1e4
+    data["GFM_Metals"][:, spec.species.index(elem)] = 0.1
+    #Off center in the pixel, and much narrower than the thermal broadening.
+    data["Position"][:, 0] = 203.3
+    spec.snapshot_set.get_smooth_length = lambda _, segment: np.full(1, 0.1)
+    data["Density"][:] = 1e18
+    tau = spec.compute_spectra(elem, ion, ll, True)[0]
+    assert tau.shape == (nbins,)
+    np.testing.assert_allclose(spec.compute_spectra(elem, ion, (ll,), True), [[tau]], rtol=1e-12)
+    line = spec.lines[(elem, ion)][ll]
+    btherm = np.sqrt(2*1.3806504e-16*1e4/(spec.lines.get_mass(elem)*1.67262178e-24))/1e5
+    aa = line.gamma_X*line.lambda_X*1e-13/(4*np.pi)/btherm
+    #Average over points in each pixel
+    nsub = int(np.ceil(40*spec.dvbin))
+    vel = (np.arange(nbins*nsub)+0.5)*spec.dvbin/nsub - 203.3
+    nimage = 100
+    images = np.arange(-nimage, nimage+1)*spec.box
+    voigt = np.sum(wofz((vel[:, np.newaxis] - images)/btherm + 1j*aa).real, axis=1)
+    #Images further away than this, where the profile is a/(sqrt(pi) u^2)
+    voigt += 2*aa/np.sqrt(np.pi)*(btherm/spec.box)**2/(nimage+0.5)
+    voigt = np.mean(voigt.reshape(nbins, nsub), axis=1)
+    np.testing.assert_allclose(tau, voigt*np.sum(tau)/np.sum(voigt), rtol=4e-3)
+    #Averaging and adding the wings should not change the total absorption
+    spec.turn_off_selfshield = True
+    np.testing.assert_allclose(np.sum(tau), np.sum(spec.compute_spectra(elem, ion, ll, True)), rtol=1e-10)
+
+@pytest.mark.parametrize("shape", [(1, 50), (700, 401), (5, 2**17+1)])
+def test_lorentzian_convolve_pool(shape):
+    """Check that convolving chunks of spectra on the thread pool gives the same answer as without it,
+    including with one chunk, an incomplete last chunk, and spectra longer than a chunk."""
+    tau = np.random.default_rng(2).uniform(size=shape)**20
+    (serial, parallel) = (np.array(tau), np.array(tau))
+    spec_utils.lorentzian_convolve(serial, 0.3)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        spec_utils.lorentzian_convolve(parallel, 0.3, pool=pool)
+    np.testing.assert_array_equal(serial, parallel)
+    #Every row was convolved once, with a kernel which conserves the total
+    kernel = np.exp(-2*np.pi*0.3*np.fft.rfftfreq(shape[1]))
+    np.testing.assert_allclose(parallel, np.fft.irfft(np.fft.rfft(tau)*kernel, n=shape[1]), atol=1e-13)
+
+def test_tau_subpixels():
+    """Check that metals and helium are computed with small enough pixels, and hydrogen with those of the spectrum."""
+    spec = fake_spectra_object([0, 10], 1)
+    for (nbins, expected) in ((1000, (1, 1, 1)), (100, (1, 1, 1)), (20, (1, 5, 5)), (10, (1, 10, 10))):
+        spec.nbins = nbins
+        assert tuple(spec._tau_subpixels(elem) for elem in ("H", "He", "Fe")) == expected
 
 def test_find_all_particles():
     """Check we find the particles in every segment"""

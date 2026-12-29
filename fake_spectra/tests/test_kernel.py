@@ -231,7 +231,7 @@ def interp_column(pos, smooth, cofm, axis):
     ind = near_lines(BOX, pos, smooth, axis, cofm)
     (pos, smooth) = (pos[ind], smooth[ind])
     ones = np.ones(len(ind))
-    colden = _Particle_Interpolate(0, 10, 0, BOX, 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, np.zeros_like(pos), ones, ones, smooth, axis, cofm)
+    colden = _Particle_Interpolate(0, 10, 0, BOX, 1., 1., 1e-5, 0.4, 1., 1e-7, pos, np.zeros_like(pos), ones, ones, smooth, axis, cofm)
     return np.sum(colden, axis=1)
 
 #The number of other sightlines sets the number of cells in the mesh: if there is only one it finds every line.
@@ -276,7 +276,7 @@ def test_sightlines_outside_box(tmp_path):
 
 def mesh_spectra(pos, dens, smooth, cofm, axis, nbins, get_tau=0):
     """Column density (or optical depth) along sightlines from the code, with the voronoi kernel"""
-    return _Particle_Interpolate(get_tau, nbins, 2, BOX, 1., 1., 1e-5, 1e8, 0.4, 1., 1e-7, pos, np.zeros_like(pos), dens,
+    return _Particle_Interpolate(get_tau, nbins, 2, BOX, 1., 1., 1e-5, 0.4, 1., 1e-7, pos, np.zeros_like(pos), dens,
                                  np.full(len(pos), 1e4), smooth, axis, cofm)
 
 def mesh_column(pos, dens, cofm, axis, nbins, nsub):
@@ -342,3 +342,28 @@ def test_voronoi_clump(nlines):
         for get_tau in (0, 1):
             np.testing.assert_allclose(mesh_spectra(pos, dens, other, cofm, axis, 20, get_tau),
                                        mesh_spectra(pos, dens, smooth, cofm, axis, 20, get_tau), rtol=1e-8)
+
+@pytest.mark.parametrize("mode", [0, 1, 2])
+@pytest.mark.parametrize("kernel", [0, 1, 2, 3])
+def test_zero_density_particles(kernel, mode):
+    """Particles which contain none of a species are skipped. For SPH this is the same as removing them.
+    For the voronoi kernel they must still own their part of the sightline, so the neighbours do not expand:
+    the spectra from two halves of the particles must add up to that from all of them."""
+    rng = np.random.default_rng(8)
+    (npart, nlos) = (3000, 20)
+    pos = rng.uniform(0, BOX, (npart, 3))
+    vel = rng.normal(0, 50, (npart, 3))
+    dens = 1e12*rng.uniform(0.5, 1.5, npart)
+    temp = rng.uniform(1e4, 3e4, npart)
+    smooth = np.full(npart, 120.)
+    axis = rng.integers(1, 4, nlos).astype(np.int32)
+    cofm = rng.uniform(0, BOX, (nlos, 3))
+    def interp(dens, ind=slice(None)):
+        return _Particle_Interpolate(mode, NBINS, kernel, BOX, 0.1, 0.25, 1215.67e-8, 0.4164, 1., 0.,
+                                     pos[ind], vel[ind], dens[ind], temp[ind], smooth[ind], axis, cofm)
+    has = rng.uniform(size=npart) < 0.2
+    some = interp(np.where(has, dens, 0))
+    assert np.max(np.abs(some)) > 0
+    np.testing.assert_allclose(some + interp(np.where(has, 0, dens)), interp(dens), rtol=1e-10, atol=1e-10*np.max(np.abs(some)))
+    if kernel != 2:
+        np.testing.assert_array_equal(some, interp(dens, has))

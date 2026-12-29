@@ -36,6 +36,21 @@ pip3 install --user .
 ```
 This needs a C++ compiler, preferably one which supports OpenMP.
 
+To make computing the optical depth 15-25% faster, compile for the processor of your computer with:
+```
+rm -rf build
+CXXFLAGS="-O3 -march=native" pip3 install --user .
+```
+or build a wheel with:
+```
+rm -rf build
+CXXFLAGS="-O3 -march=native" python3 -m build --wheel
+```
+The `build` directory must be removed because otherwise files which were already compiled are used again, without the new flags.
+Do not leave out `-O3`: `CXXFLAGS` replaces the default compiler flags, and without optimisation the code is much slower.
+The result may crash on a different type of processor, so on a cluster compile it on the
+type of node you will use, and do not share the wheel.
+
 The test suite for the C++ module (only required during development)
 requires Boost::Test and can be used with "make test".
 The python tests need pytest. To run them, compile the C++ module in this directory first:
@@ -103,6 +118,13 @@ are only read and interpolated once. The result is a tuple with the optical dept
 ```
 (lya, lyb) = rr.get_tau("H", 1, (1215, 1025))
 ```
+
+If you are generating metal lines from gas cooler than 1000 K, set `res=0.5` for best accuracy:
+```
+spec = Spectra(5, "MySim", cofm=cofm, axis=axis, res=0.5, reload_file=True)
+```
+Lines of heavy elements such as iron and silicon are very narrow in this gas, and are not resolved by the default 1 km/s pixels.
+For even colder gas use a smaller `res`: at 100 K the flux in strong lines can still be wrong by up to 0.2 in some pixels with `res=0.5`.
 
 Thus, to generate randomly positioned Lyman-series spectra and associated HI column densities,
 one would use this script:

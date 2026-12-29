@@ -76,13 +76,11 @@ cmodule = [
             ["fake_spectra/py_module.cpp",
              "fake_spectra/absorption.cpp",
              "fake_spectra/index_table.cpp",
-             "fake_spectra/Faddeeva.cpp",
              "fake_spectra/part_int.cpp",
             ],
             depends = [
-                "fake_spectra/Faddeeva.h",
                 "fake_spectra/absorption.h",
-                "fake_spectra/fastvoigt.h",
+                "fake_spectra/fasterfc.h",
                 "fake_spectra/index_table.h",
                 "fake_spectra/part_int.h",
                 "fake_spectra/singleabs.h",]

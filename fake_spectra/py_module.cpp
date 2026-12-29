@@ -82,8 +82,9 @@ class LineArray
 /*****************************************************************************/
 /*Interface for SPH interpolation. What is computed depends on the first argument, compute_tau:
  * 0 - column density, with shape (NumLos, nbins). vel and temp are not used.
- * 1 - optical depth, with shape (NumLos, nbins). lambda, gamma and fosc may instead be arrays, for several
+ * 1 - optical depth, with shape (NumLos, nbins). lambda and fosc may instead be arrays, for several
  *     lines of the same species. Then the shape is (nlines, NumLos, nbins).
+ *     This has only thermal broadening: spectra.py adds the damping wings.
  * 2 - column density multiplied by (1, vx, vy, vz, temp), with shape (NumLos, nbins, 5).*/
 extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
 {
@@ -97,12 +98,12 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
     PyArrayObject *pos, *vel, *dens, *temp, *h;
     PyArrayObject *cofm, *axis;
     //Line data: either numbers or arrays
-    PyObject *lambda, *gamma, *fosc;
+    PyObject *lambda, *fosc;
 
     //Get our input
-    if(!PyArg_ParseTuple(args, "iiidddOOOddO!O!O!O!O!O!O!", &compute_tau, &nbins, &kernel, &box100,  &velfac, &atime, &lambda, &gamma, &fosc, &amumass, &tautail, &PyArray_Type, &pos, &PyArray_Type, &vel, &PyArray_Type, &dens, &PyArray_Type, &temp, &PyArray_Type, &h, &PyArray_Type, &axis, &PyArray_Type, &cofm) )
+    if(!PyArg_ParseTuple(args, "iiidddOOddO!O!O!O!O!O!O!", &compute_tau, &nbins, &kernel, &box100,  &velfac, &atime, &lambda, &fosc, &amumass, &tautail, &PyArray_Type, &pos, &PyArray_Type, &vel, &PyArray_Type, &dens, &PyArray_Type, &temp, &PyArray_Type, &h, &PyArray_Type, &axis, &PyArray_Type, &cofm) )
     {
-      PyErr_SetString(PyExc_AttributeError, "Incorrect arguments: use compute_tau, nbins, boxsize, velfac, atime, lambda, gamma, fosc, species mass (amu), min. tau,  pos, vel, dens, temp, h, axis, cofm\n");
+      PyErr_SetString(PyExc_AttributeError, "Incorrect arguments: use compute_tau, nbins, boxsize, velfac, atime, lambda, fosc, species mass (amu), min. tau,  pos, vel, dens, temp, h, axis, cofm\n");
       return NULL;
     }
 
@@ -205,17 +206,17 @@ extern "C" PyObject * Py_Particle_Interpolation(PyObject *self, PyObject *args)
             return NULL;
         }
     }
-    LineArray lambda_c(lambda), gamma_c(gamma), fosc_c(fosc);
-    if( !lambda_c.valid() || !gamma_c.valid() || !fosc_c.valid() ){
+    LineArray lambda_c(lambda), fosc_c(fosc);
+    if( !lambda_c.valid() || !fosc_c.valid() ){
         //The exception was set by numpy
         return NULL;
     }
     const int nlines = lambda_c.size();
-    if(nlines < 1 || gamma_c.size() != nlines || fosc_c.size() != nlines){
-        PyErr_SetString(PyExc_ValueError, "lambda, gamma and fosc must have the same length, and at least one line\n");
+    if(nlines < 1 || fosc_c.size() != nlines){
+        PyErr_SetString(PyExc_ValueError, "lambda and fosc must have the same length, and at least one line\n");
         return NULL;
     }
-    ParticleInterp pint(nbins, nlines, lambda_c.data(), gamma_c.data(), fosc_c.data(), amumass, box100, velfac, Cofm, Axis ,NumLos, kernel, tautail);
+    ParticleInterp pint(nbins, nlines, lambda_c.data(), fosc_c.data(), amumass, box100, velfac, Cofm, Axis ,NumLos, kernel, tautail);
 
     PyObject * for_return;
     /* Allocate array space. This is (I hope) contiguous.
@@ -364,9 +365,9 @@ static PyMethodDef spectrae[] = {
   {"_Particle_Interpolate", Py_Particle_Interpolation, METH_VARARGS,
    "Find absorption (compute_tau = 1), column density (0), or column density multiplied by "
    "(1, vx, vy, vz, temp) (2) by interpolating particles. "
-   "For absorption, lambda, gamma and fosc may be arrays, for several lines of the same species: "
+   "For absorption, lambda and fosc may be arrays, for several lines of the same species: "
    "the result then has shape (nlines, nlos, nbins). "
-   "    Arguments: compute_tau nbins, boxsize, velfac, atime, lambda, gamma, fosc, species mass (amu), pos, vel, dens, temp, h, axis, cofm"
+   "    Arguments: compute_tau nbins, boxsize, velfac, atime, lambda, fosc, species mass (amu), pos, vel, dens, temp, h, axis, cofm"
    "    "},
   {"_Near_Cells", Py_Near_Cells, METH_VARARGS,
    "Find the sorted indices of the particles near any sightline: within a smoothing length, "

@@ -22,11 +22,12 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
     if(kernel == VORONOI_MESH)
         nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
     else
-        nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
+        nearby_array = sort_los_table.get_near_particles(Pos, h, npart, Dens);
     //Distance between the spectra of different atomic lines
     const long long stride = (long long) nlos*nbins;
     const long long nsight = nearby_array.nlines();
-    #pragma omp parallel for
+    //Particles in a file are often clustered in space, so the work per line is very uneven: do not use a static schedule.
+    #pragma omp parallel for schedule(dynamic, 16)
     for(long long i = 0; i < nsight; ++i)
     {
         std::vector<double> arr2;
@@ -40,6 +41,11 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
         for(long long ind = 0; ind < nnear; ++ind)
         {
           const long long ipart = nearby_array.part[first+ind];
+          //Often most particles contain none of a metal, and finding their zero absorption is slow.
+          //For SPH get_near_particles already left them out. With the voronoi kernel they still own
+          //part of the sightline, found by assign_cells, so skip them only here.
+          if(Dens[ipart] == 0)
+              continue;
           const double dr2 = nearby_array.dr2[first+ind];
           //Particle position parallel to axis
           const double ppos = Pos[3*ipart+axis-1];
@@ -70,9 +76,10 @@ void ParticleInterp::interpolate_colden(double colden[], const bool weighted, co
     if(kernel == VORONOI_MESH)
         nearby_array = sort_los_table.get_near_cells(Pos, h, npart);
     else
-        nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
+        nearby_array = sort_los_table.get_near_particles(Pos, h, npart, Dens);
     const long long nsight = nearby_array.nlines();
-    #pragma omp parallel for
+    //Particles in a file are often clustered in space, so the work per line is very uneven: do not use a static schedule.
+    #pragma omp parallel for schedule(dynamic, 16)
     for(long long i = 0; i < nsight; ++i)
     {
         std::vector<double> arr2;
@@ -86,6 +93,9 @@ void ParticleInterp::interpolate_colden(double colden[], const bool weighted, co
         for(long long ind = 0; ind < nnear; ++ind)
         {
           const long long ipart = nearby_array.part[first+ind];
+          //As in compute_tau: a particle with none of this species adds nothing.
+          if(Dens[ipart] == 0)
+              continue;
           const double dr2 = nearby_array.dr2[first+ind];
           //Particle position parallel to axis
           const double ppos = Pos[3*ipart+axis-1];
