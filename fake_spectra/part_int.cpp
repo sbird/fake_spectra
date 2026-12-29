@@ -41,6 +41,10 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
         for(long long ind = 0; ind < nnear; ++ind)
         {
           const long long ipart = nearby_array.part[first+ind];
+          //Often most particles contain none of a metal, and finding their zero absorption is slow.
+          //Skip them only here: with the voronoi kernel they still own part of the sightline, found by assign_cells.
+          if(Dens[ipart] == 0)
+              continue;
           const double dr2 = nearby_array.dr2[first+ind];
           //Particle position parallel to axis
           const double ppos = Pos[3*ipart+axis-1];
@@ -88,6 +92,9 @@ void ParticleInterp::interpolate_colden(double colden[], const bool weighted, co
         for(long long ind = 0; ind < nnear; ++ind)
         {
           const long long ipart = nearby_array.part[first+ind];
+          //As in compute_tau: a particle with none of this species adds nothing.
+          if(Dens[ipart] == 0)
+              continue;
           const double dr2 = nearby_array.dr2[first+ind];
           //Particle position parallel to axis
           const double ppos = Pos[3*ipart+axis-1];
