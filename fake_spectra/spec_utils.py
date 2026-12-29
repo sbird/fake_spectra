@@ -27,7 +27,7 @@ def lorentzian_convolve(tau, width, nchunk=4096):
     Lorentzian with half width w is exp(-|k| w), and the discrete transform sums over periodic images of the box.
 
     This needs the absorption to be resolved by the pixels: the wings of a line much narrower than a pixel
-    oscillate between neighbouring pixels.
+    oscillate between neighbouring pixels. Spectra._tau_subpixels chooses pixels small enough.
     Arguments:
         tau - array of shape (nspectra, nbins)
         width - half width at half maximum of the Lorentzian, in pixels.

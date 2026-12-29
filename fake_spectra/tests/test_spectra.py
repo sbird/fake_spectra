@@ -948,12 +948,13 @@ def test_hydrogen_wings(kernel, nbins):
         assert np.max(gauss[far]) < 1e-3*np.min(expected)
 
 def test_hydrogen_wings_segments():
-    """Check the wings do not depend on how the snapshot is divided, and that metal lines still do their own."""
+    """Check the wings do not depend on how the snapshot is divided, and that no particle adds its own."""
     (one, many) = [fake_spectra_object(splits, 0) for splits in ([0, 10], [0, 3, 3, 7, 10])]
     for spec in (one, many):
         (spec.nbins, spec.dvbin) = (200, spec.box/200)
         spec.snapshot_set.data["Density"] *= 1e15
-    np.testing.assert_allclose(one.compute_spectra("H", 1, 1215, True), many.compute_spectra("H", 1, 1215, True), rtol=1e-10)
+    for species in (("H", 1, 1215), ("C", 4, 1548)):
+        np.testing.assert_allclose(one.compute_spectra(*species, True), many.compute_spectra(*species, True), rtol=1e-10)
     gammas = []
     interp = one._do_interpolation_work
     def record(*args, **kwargs):
@@ -962,9 +963,55 @@ def test_hydrogen_wings_segments():
     one._do_interpolation_work = record
     one.compute_spectra("H", 1, 1215, True)
     one.compute_spectra("C", 4, 1548, True)
-    assert gammas == [0, one.lines[("C", 4)][1548].gamma_X]
+    assert gammas == [0, 0]
     #The table of lines should not change
     assert one.lines[("H", 1)][1215].gamma_X > 0
+    assert one.lines[("C", 4)][1548].gamma_X > 0
+
+@pytest.mark.parametrize("species", [("He", 2, 303), ("C", 4, 1548), ("Si", 2, 1260), ("Fe", 2, 2382)])
+@pytest.mark.parametrize("nbins", [500, 101, 50])
+def test_metal_wings(species, nbins):
+    """Check a strong helium or metal absorber against the periodic Voigt profile averaged over each pixel,
+    including when the line is much narrower than a pixel."""
+    (elem, ion, ll) = species
+    spec = fake_spectra_object([0, 1], 1)
+    spec.box = 500.
+    (spec.nbins, spec.dvbin) = (nbins, spec.box/nbins)
+    data = spec.snapshot_set.data
+    data["Velocity"][:] = 0
+    data["Temperature"][:] = 1e4
+    data["GFM_Metals"][:, spec.species.index(elem)] = 0.1
+    #Off center in the pixel, and much narrower than the thermal broadening.
+    data["Position"][:, 0] = 203.3
+    spec.snapshot_set.get_smooth_length = lambda _, segment: np.full(1, 0.1)
+    data["Density"][:] = 1e18
+    tau = spec.compute_spectra(elem, ion, ll, True)[0]
+    assert tau.shape == (nbins,)
+    np.testing.assert_allclose(spec.compute_spectra(elem, ion, (ll,), True), [[tau]], rtol=1e-12)
+    line = spec.lines[(elem, ion)][ll]
+    btherm = np.sqrt(2*1.3806504e-16*1e4/(spec.lines.get_mass(elem)*1.67262178e-24))/1e5
+    aa = line.gamma_X*line.lambda_X*1e-13/(4*np.pi)/btherm
+    #Average over points in each pixel
+    nsub = int(np.ceil(20*spec.dvbin))
+    vel = (np.arange(nbins*nsub)+0.5)*spec.dvbin/nsub - 203.3
+    nimage = 100
+    images = np.arange(-nimage, nimage+1)*spec.box
+    voigt = np.sum(wofz((vel[:, np.newaxis] - images)/btherm + 1j*aa).real, axis=1)
+    #Images further away than this, where the profile is a/(sqrt(pi) u^2)
+    voigt += 2*aa/np.sqrt(np.pi)*(btherm/spec.box)**2/(nimage+0.5)
+    voigt = np.mean(voigt.reshape(nbins, nsub), axis=1)
+    #The error is largest on the steep edge of the core. Helium is computed with wider pixels.
+    np.testing.assert_allclose(tau, voigt*np.sum(tau)/np.sum(voigt), rtol=3e-2 if elem == "He" else 2e-2)
+    #Averaging and adding the wings should not change the total absorption
+    spec.turn_off_selfshield = True
+    np.testing.assert_allclose(np.sum(tau), np.sum(spec.compute_spectra(elem, ion, ll, True)), rtol=1e-10)
+
+def test_tau_subpixels():
+    """Check that metals and helium are computed with small enough pixels, and hydrogen with those of the spectrum."""
+    spec = fake_spectra_object([0, 10], 1)
+    for (nbins, expected) in ((1000, (1, 1, 1)), (100, (1, 1, 4)), (20, (1, 5, 20)), (10, (1, 10, 40))):
+        spec.nbins = nbins
+        assert tuple(spec._tau_subpixels(elem) for elem in ("H", "He", "Fe")) == expected
 
 def test_find_all_particles():
     """Check we find the particles in every segment"""

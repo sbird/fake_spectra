@@ -161,8 +161,8 @@ class Spectra:
         #Stopping criterion for optical depth: if a particle is adding less
         #than this to a pixel, stop the integration.
         #For metal lines a value 10^5 times smaller than this is used: see _do_interpolation_work.
-        #For hydrogen this only affects the thermal core of the line, as the damping wings are added
-        #to the finished spectrum: see _add_damping_wings.
+        #The stopping criterion only affects the thermal core of the line, as the damping wings
+        #are added to the finished spectrum: see _finish_tau.
         self.tautail = 1e-8
         try:
             self.snapshot_set = absn.AbstractSnapshotFactory(num, base, comm=self.comm)
@@ -693,7 +693,9 @@ class Spectra:
         return tuple(result)
 
     def _interpolate_single_file(self, nsegment, elem, ion, ll, get_tau):
-        """Read arrays and perform interpolation for a single file"""
+        """Read arrays and perform interpolation for a single file.
+        If get_tau is True this has only thermal broadening, and _tau_subpixels(elem) times
+        as many pixels as the final spectrum: see _finish_tau."""
         #With the voronoi kernel and MPI, every rank gets every cell near any sightline, although it only
         #interpolates its own share of the sightlines. The next step, if this takes too much memory,
         #would be to send each rank only the cells its sightlines need.
@@ -708,7 +710,9 @@ class Spectra:
             line = [self._find_line(elem, ion, ll1) for ll1 in ll]
         else:
             line = self._find_line(elem, ion, ll)
-        if get_tau and self._use_fourier_wings(elem):
+        nbins = self.nbins
+        if get_tau:
+            nbins *= self._tau_subpixels(elem)
             #Only the thermal broadening is done for each particle: compute_spectra adds the wings.
             if isinstance(line, list):
                 line = [line_data.Line(ll1.lambda_X, ll1.fosc_X, 0.) for ll1 in line]
@@ -716,23 +720,35 @@ class Spectra:
                 line = line_data.Line(line.lambda_X, line.fosc_X, 0.)
         (pos, vel, elem_den, temp, hh, amumass) = self._read_interp_data(nsegment, elem, ion, get_tau)
         if amumass is False:
-            shape = (np.shape(self.cofm)[0], self.nbins)
+            shape = (np.shape(self.cofm)[0], nbins)
             if isinstance(line, list):
                 shape = (len(line),) + shape
             return np.zeros(shape)
-        return self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, get_tau)
+        return self._do_interpolation_work(pos, vel, elem_den, temp, hh, amumass, line, get_tau, nbins=nbins)
 
-    def _use_fourier_wings(self, elem):
-        """Whether to add the damping wings to the finished spectrum, instead of for each particle.
-        This needs the lines to be resolved by the pixels. Metal lines are narrow and may not be, so only do it for hydrogen."""
-        return elem == "H" and not self.turn_off_selfshield
+    def _tau_subpixels(self, elem):
+        """Number of pixels to divide each pixel of the spectrum into while computing the optical depth.
+        The damping wings are only correct if the pixels resolve the thermal broadening, and the mean optical
+        depth in the pixel is also more accurate. This costs little, because the interpolation samples
+        wide pixels several times anyway.
+        The thermal broadening is b = 0.13 sqrt(T/Z) km/s, so at 2500 K about 0.9 for iron and 3 for helium.
+        Hydrogen is broader still, so uses the pixels of the spectrum."""
+        if elem == "H":
+            return 1
+        res = 1. if elem == "He" else 0.25
+        return max(1, int(np.round(self.box*self.velfac/self.nbins/res)))
 
-    def _add_damping_wings(self, tau, line):
-        """Add the damping wings to the optical depth of a single line, in place. tau should be the sum over
-        all particles, computed with only thermal broadening. See spec_utils.lorentzian_convolve."""
-        #Half width of the Lorentzian in km/s. lambda_X is in Angstrom, so 1e-8 for cm and 1e-5 for km/s.
-        width = line.gamma_X*line.lambda_X*1e-8/(4*np.pi)/1e5
-        spec_utils.lorentzian_convolve(tau, width/(self.box*self.velfac/self.nbins))
+    def _finish_tau(self, tau, elem, line):
+        """Add the damping wings to the optical depth of a single line and average it over the pixels of the spectrum.
+        tau should be the sum over all particles from _interpolate_single_file, and is changed in place."""
+        if not self.turn_off_selfshield:
+            #Half width of the Lorentzian in km/s. lambda_X is in Angstrom, so 1e-8 for cm and 1e-5 for km/s.
+            width = line.gamma_X*line.lambda_X*1e-8/(4*np.pi)/1e5
+            spec_utils.lorentzian_convolve(tau, width/(self.box*self.velfac/tau.shape[1]))
+        nsub = self._tau_subpixels(elem)
+        if nsub == 1:
+            return tau
+        return np.mean(tau.reshape(tau.shape[0], self.nbins, nsub), axis=2)
 
     def _find_line(self, elem, ion, ll):
         """Get the data for a line. If ion is -1, find the line from any ion of this element:
@@ -869,12 +885,15 @@ class Spectra:
             den2 = den
         return self.cloudy_table.ion(elem, ion, den2, temp2)
 
-    def _do_interpolation_work(self, pos, vel, elem_den, temp, hh, amumass, line, get_tau, weighted=False):
+    def _do_interpolation_work(self, pos, vel, elem_den, temp, hh, amumass, line, get_tau, weighted=False, nbins=None):
         """Run the interpolation on some pre-determined arrays, spat out by _read_particle_data.
         If weighted is True, get_tau is ignored and the result has an extra trailing axis of length 5:
         the column density multiplied by (1, vx, vy, vz, temp). The kernel is evaluated once for all of them.
         If line is a list of lines, get_tau must be True and the result has an extra leading axis with
-        the optical depth for each line. Again the kernel is evaluated once for all of them."""
+        the optical depth for each line. Again the kernel is evaluated once for all of them.
+        nbins is the number of pixels, by default self.nbins."""
+        if nbins is None:
+            nbins = self.nbins
         #Factor of 10^-8 converts line width (lambda_X) from Angstrom to cm
         multiple = isinstance(line, list)
         if multiple:
@@ -898,12 +917,12 @@ class Spectra:
         if amumass > 4.5:
             tautail /= 1e5
         mode = 2 if weighted else get_tau*1
-        args = (mode, self.nbins, self.kernel_int, self.box, self.velfac, self.atime, lambda_X, gamma_X, fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
+        args = (mode, nbins, self.kernel_int, self.box, self.velfac, self.atime, lambda_X, gamma_X, fosc_X, amumass, tautail, pos, vel, elem_den, temp, hh)
         #With the voronoi kernel every rank has every cell near a sightline (see _read_voronoi_data), so the ranks
         #share out the sightlines instead. Each does its own and leaves the rest zero for _sum_over_ranks to fill in.
         if self.kernel_int != 2 or self._mpi_size() == 1:
             return _Particle_Interpolate(*args, self.axis, self.cofm)
-        result = np.zeros(((len(line),) if multiple else ()) + (np.shape(self.cofm)[0], self.nbins) + ((5,) if weighted else ()))
+        result = np.zeros(((len(line),) if multiple else ()) + (np.shape(self.cofm)[0], nbins) + ((5,) if weighted else ()))
         lines = np.arange(self.comm.Get_rank(), np.shape(self.cofm)[0], self._mpi_size())
         if np.size(lines) > 0:
             result[(slice(None), lines) if multiple else lines] = _Particle_Interpolate(*args, np.ascontiguousarray(self.axis[lines]), np.ascontiguousarray(self.cofm[lines]))
@@ -1040,8 +1059,8 @@ class Spectra:
         If ll is a tuple, compute the optical depth for each of these lines.
         The result then has an extra leading axis, for the line.
 
-        For hydrogen the damping wings are periodic: they include absorption from every periodic image of the box.
-        For metals the wings of each particle stop half a box away from it, or when they are smaller than tautail.
+        The damping wings are periodic: they include absorption from every periodic image of the box.
+        Metal lines may be narrower than a pixel, so are computed with smaller pixels and then averaged: see _tau_subpixels.
         """
         #Get array sizes
         nsegments = self._get_n_interp_segments()
@@ -1054,13 +1073,13 @@ class Spectra:
             result += tresult
             del tresult
         result = self._sum_over_ranks(result)
-        if get_tau and self._use_fourier_wings(elem):
-            if isinstance(ll, tuple):
-                for (tau, ll1) in zip(result, ll):
-                    self._add_damping_wings(tau, self._find_line(elem, ion, ll1))
-            else:
-                self._add_damping_wings(result, self._find_line(elem, ion, ll))
-        return result
+        if not get_tau:
+            return result
+        if isinstance(ll, tuple):
+            taus = [self._finish_tau(tau, elem, self._find_line(elem, ion, ll1)) for (tau, ll1) in zip(result, ll)]
+            #Without smaller pixels this was done in place, so do not make a copy.
+            return result if self._tau_subpixels(elem) == 1 else np.array(taus)
+        return self._finish_tau(result, elem, self._find_line(elem, ion, ll))
 
     def _sum_over_ranks(self, result):
         """Each rank constructs a portion of the spectrum from its own particles. Add all the portions.
