@@ -26,7 +26,8 @@ void ParticleInterp::compute_tau(double tau[], const double Pos[], const double 
     //Distance between the spectra of different atomic lines
     const long long stride = (long long) nlos*nbins;
     const long long nsight = nearby_array.nlines();
-    #pragma omp parallel for
+    //Particles in a file are often clustered in space, so the work per line is very uneven: do not use a static schedule.
+    #pragma omp parallel for schedule(dynamic, 16)
     for(long long i = 0; i < nsight; ++i)
     {
         std::vector<double> arr2;
@@ -72,7 +73,8 @@ void ParticleInterp::interpolate_colden(double colden[], const bool weighted, co
     else
         nearby_array = sort_los_table.get_near_particles(Pos, h, npart);
     const long long nsight = nearby_array.nlines();
-    #pragma omp parallel for
+    //Particles in a file are often clustered in space, so the work per line is very uneven: do not use a static schedule.
+    #pragma omp parallel for schedule(dynamic, 16)
     for(long long i = 0; i < nsight; ++i)
     {
         std::vector<double> arr2;

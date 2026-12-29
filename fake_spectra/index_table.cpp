@@ -358,7 +358,7 @@ NearParticles IndexTable::get_near_cells(const double pos[], const double hh[], 
     std::vector<std::vector<double> > owner_dr2(NumLos);
     std::vector<std::vector<CellEdge> > edges(NumLos);
     std::vector<double> max2(NumLos, 0);
-    #pragma omp parallel for
+    #pragma omp parallel for schedule(dynamic, 16)
     for(int i = 0; i < NumLos; i++) {
         const LineEnvelope env = find_envelope(i, nearby, pos, axis[i]-1, boxsize);
         for(size_t k = 0; k + 1 < env.cells.size(); ++k) {
