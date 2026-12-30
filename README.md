@@ -39,15 +39,14 @@ This needs a C++ compiler, preferably one which supports OpenMP.
 To make computing the optical depth 15-25% faster, compile for the processor of your computer with:
 ```
 rm -rf build
-CXXFLAGS="-O3 -march=native" pip3 install --user .
+CXXFLAGS="-march=native" pip3 install --user .
 ```
 or build a wheel with:
 ```
 rm -rf build
-CXXFLAGS="-O3 -march=native" python3 -m build --wheel
+CXXFLAGS="-march=native" python3 -m build --wheel
 ```
 The `build` directory must be removed because otherwise files which were already compiled are used again, without the new flags.
-Do not leave out `-O3`: `CXXFLAGS` replaces the default compiler flags, and without optimisation the code is much slower.
 The result may crash on a different type of processor, so on a cluster compile it on the
 type of node you will use, and do not share the wheel.
 
