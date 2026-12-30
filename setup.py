@@ -1,75 +1,35 @@
-from setuptools import setup
-from setuptools.extension import Extension
-import sysconfig
-import numpy
-import tempfile
 import os
 import subprocess
-import shutil
+import sysconfig
+import tempfile
+import numpy
+from setuptools import setup
+from setuptools.extension import Extension
 
-def check_for_openmp(compiler):
-    """Check  whether the default compiler supports OpenMP.
+def has_openmp():
+    """Check whether the C++ compiler can build and link an OpenMP program. Apple's clang cannot."""
+    compiler = (os.environ.get("CXX") or sysconfig.get_config_var("CXX") or "c++").split()
+    code = "#include <omp.h>\nint main() { return omp_get_max_threads() < 1; }\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            subprocess.run([*compiler, "-fopenmp", "-x", "c++", "-", "-o", os.path.join(tmp, "test")],
+                           input=code, text=True, check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            return False
+    return True
 
-    This routine is adapted from yt, thanks to Nathan
-    Goldbaum. See https://github.com/pynbody/pynbody/issues/124"""
-
-    # Create a temporary directory
-    tmpdir = tempfile.mkdtemp()
-    curdir = os.getcwd()
-    os.chdir(tmpdir)
-
-    # Attempt to compile a test script.
-    # See http://openmp.org/wp/openmp-compilers/
-    filename = r'test.c'
-    with open(filename,'w') as f :
-        f.write(
-        "#include <omp.h>\n"
-        "#include <stdio.h>\n"
-        "int main() {\n"
-        "#pragma omp parallel\n"
-        "printf(\"Hello from thread %d, nthreads %d\\n\", omp_get_thread_num(), omp_get_num_threads());\n"
-        "}"
-        )
-
-    try:
-        with open(os.devnull, 'w') as fnull:
-            exit_code = subprocess.call([compiler, '-fopenmp', filename],
-                                        stdout=fnull, stderr=fnull)
-    except OSError :
-        exit_code = 1
-
-    # Clean up
-    os.chdir(curdir)
-    shutil.rmtree(tmpdir)
-
-    if exit_code == 0:
-        return True
-    else:
-        print ("""WARNING
-               OpenMP support is not available in your default C compiler.
-               fake_spectra will only run on one core and will be slow.
-               This is especially common with Apple's Clang, which does not support OpenMP.
-               Instead you can use the conda toolchain as described here:
-               https://scikit-learn.org/dev/developers/advanced_installation.html#macos-compilers-from-conda-forge
-               """)
-        return False
-
-extra_compile_args=['-ffast-math',]
-extra_link_args = ['-ffast-math',]
-
-# Get compiler invocation
-compiler = os.environ.get('CC', sysconfig.get_config_var('CC'))
-# make sure to use just the compiler name without flags
-compiler = compiler.split()[0]
-
-if check_for_openmp(compiler):
-    extra_compile_args += ['-fopenmp',]
-    extra_link_args += ['-fopenmp',]
-    #icc and gcc have extra libraries that need to be linked.
-    if compiler  == "icc":
-        extra_link_args += ['-lpthread',]
-    elif compiler == "gcc":
-        extra_link_args += ['-lgomp',]
+#-O3 is usually a default, but setting CXXFLAGS replaces the defaults.
+compiler_args = ["-O3", "-ffast-math"]
+if has_openmp():
+    compiler_args += ["-fopenmp"]
+else:
+    print("""WARNING
+           OpenMP support is not available in your default C++ compiler.
+           fake_spectra will only run on one core and will be slow.
+           This is especially common with Apple's Clang, which does not support OpenMP.
+           Instead you can use the conda toolchain as described here:
+           https://scikit-learn.org/dev/developers/advanced_installation.html#macos-compilers-from-conda-forge
+           """)
 
 cmodule = [
         Extension("fake_spectra._spectra_priv",
@@ -85,8 +45,8 @@ cmodule = [
                 "fake_spectra/part_int.h",
                 "fake_spectra/singleabs.h",]
             ,
-            extra_compile_args=extra_compile_args,
-            extra_link_args=extra_link_args,
+            extra_compile_args=compiler_args,
+            extra_link_args=compiler_args,
             include_dirs = ["fake_spectra/", numpy.get_include()])]
 
 #Everything except the extension itself is static metadata, and lives in pyproject.toml.
