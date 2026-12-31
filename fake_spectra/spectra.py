@@ -1090,7 +1090,12 @@ class Spectra:
             return result
         # Make sure the data is contiguous in memory, and has the same type on every rank
         result = np.ascontiguousarray(result, np.float64)
-        self.comm.Allreduce(self.MPI.IN_PLACE, result, op=self.MPI.SUM)
+        #MPI counts are usually 32-bit integers, so sum large arrays in chunks of 1 GB.
+        chunk = 2**27
+        #A view, so this changes result.
+        flat = result.reshape(-1)
+        for start in range(0, flat.size, chunk):
+            self.comm.Allreduce(self.MPI.IN_PLACE, flat[start:start+chunk], op=self.MPI.SUM)
         return result
 
     def equivalent_width(self, elem, ion, line):
