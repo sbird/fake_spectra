@@ -111,6 +111,30 @@ def test_colden_velocity_temp_mpi(base, size, kernel):
             assert np.max(np.abs(exp)) > 0
             np.testing.assert_allclose(res, exp, rtol=1e-4, atol=1e-5*np.max(np.abs(exp)))
 
+def test_sum_over_ranks_chunks():
+    """MPI counts are 32-bit integers, so large arrays should be summed in chunks, which cover the array exactly once."""
+    #Memory for zeros is only used once it is written to, so this 2 GB array needs very little.
+    data = np.zeros((2, 2**27 + 5))
+    chunks = []
+    class ChunkComm(FakeComm):
+        """Record which part of the array is summed, and change only the ends of it."""
+        def Allreduce(self, _, array, op):
+            start = (array.ctypes.data - data.ctypes.data)//data.itemsize
+            chunks.append((start, start + array.size))
+            array[0] += 1
+            array[-1] += 2
+    spec = fake_spectra_object([0, 10], 0)
+    spec.MPI = spec.comm = ChunkComm(None, 0, 1)
+    result = spec._sum_over_ranks(data)
+    assert result.shape == data.shape
+    assert len(chunks) > 1
+    #Each chunk starts where the last one ended
+    assert [0] + [end for (_, end) in chunks] == [start for (start, _) in chunks] + [data.size]
+    for (start, end) in chunks:
+        assert end - start <= 2**27
+        #The sums should end up in the result
+        assert result.flat[start] == 1 and result.flat[end-1] == 2
+
 @pytest.mark.parametrize("kernel", ["cubic", "voronoi"])
 @pytest.mark.parametrize("size", [1, 2, 3])
 def test_tau_lines_mpi(base, size, kernel):
